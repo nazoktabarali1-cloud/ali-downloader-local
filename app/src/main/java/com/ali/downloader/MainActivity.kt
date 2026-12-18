@@ -442,7 +442,8 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     // اگر yt-dlp نتوانست، به عنوان فایل مستقیم بررسی کن
-                    if (rawJson == null) {
+                    val nullableRaw = rawJson
+                    if (nullableRaw == null) {
                         val direct = probeDirectUrl(url)
                         if (direct != null) {
                             sendToWeb("inspect_result", direct.toString())
@@ -461,13 +462,13 @@ class MainActivity : AppCompatActivity() {
                         return@launch
                     }
 
-                    var raw = rawJson
-                    val entries = raw.optJSONArray("entries")
-                    if (raw.optString("_type") == "playlist" || (entries != null && entries.length() > 1)) {
+                    val initialRaw: JSONObject = nullableRaw
+                    val topEntries = initialRaw.optJSONArray("entries")
+                    if (initialRaw.optString("_type") == "playlist" || (topEntries != null && topEntries.length() > 1)) {
                         val list = JSONArray()
-                        val total = minOf(entries?.length() ?: 0, 50)
+                        val total = minOf(topEntries?.length() ?: 0, 50)
                         for (i in 0 until total) {
-                            val ent = entries?.optJSONObject(i) ?: continue
+                            val ent = topEntries?.optJSONObject(i) ?: continue
                             var entUrl = ent.optString("webpage_url", ent.optString("url", ""))
                             val entId = ent.optString("id", "")
                             if (!entUrl.startsWith("http") && entId.isNotBlank()) {
@@ -489,7 +490,7 @@ class MainActivity : AppCompatActivity() {
                                 put("ok", true)
                                 put("is_direct", false)
                                 put("is_playlist", true)
-                                put("title", raw.optString("title", "پلی‌لیست / مجموعه"))
+                                put("title", initialRaw.optString("title", "پلی‌لیست / مجموعه"))
                                 put("count", list.length())
                                 put("entries", list)
                             }.toString()
@@ -497,8 +498,10 @@ class MainActivity : AppCompatActivity() {
                         return@launch
                     }
 
-                    if (entries != null && entries.length() == 1) {
-                        raw = entries.getJSONObject(0)
+                    val raw: JSONObject = if (topEntries != null && topEntries.length() == 1) {
+                        topEntries.optJSONObject(0) ?: initialRaw
+                    } else {
+                        initialRaw
                     }
 
                     val formats = raw.optJSONArray("formats") ?: JSONArray()
