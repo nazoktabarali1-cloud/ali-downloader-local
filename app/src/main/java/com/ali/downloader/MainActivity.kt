@@ -3,6 +3,7 @@ package com.ali.downloader
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Dialog
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
@@ -35,6 +36,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -43,12 +45,18 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLDecoder
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pendingSharedUrl: String? = null
+    private val inspectSeq = AtomicInteger(0)
+
+    @Volatile
+    private var activeInspectProcId: String? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -143,7 +151,7 @@ class MainActivity : AppCompatActivity() {
                     "engine_status",
                     JSONObject()
                         .put("ready", false)
-                        .put("error", e.message ?: "خطا در راه‌اندازی موتور")
+                        .put("error", formatThrowable(e))
                         .toString()
                 )
             }
@@ -151,19 +159,36 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun sendToWeb(event: String, jsonPayload: String) {
+        val safePayload = jsonPayload
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
         runOnUiThread {
             if (::webView.isInitialized) {
                 webView.evaluateJavascript(
-                    "window.onNativeEvent && window.onNativeEvent(${JSONObject.quote(event)}, $jsonPayload);",
+                    "window.onNativeEvent && window.onNativeEvent(${JSONObject.quote(event)}, $safePayload);",
                     null
                 )
             }
         }
     }
 
+    private fun formatThrowable(e: Throwable): String {
+        val msg = e.message?.trim().orEmpty()
+        val causeMsg = e.cause?.message?.trim().orEmpty()
+        return buildString {
+            append(if (msg.isNotBlank()) msg else e.javaClass.simpleName)
+            if (causeMsg.isNotBlank() && !msg.contains(causeMsg)) {
+                append(" | ").append(causeMsg)
+            }
+        }.take(320)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         LocalEngine.uiListener = null
+        activeInspectProcId?.let {
+            try { YoutubeDL.getInstance().destroyProcessById(it) } catch (_: Exception) {}
+        }
         scope.cancel()
     }
 
@@ -259,9 +284,16 @@ class MainActivity : AppCompatActivity() {
             "https://x.com" to ".x.com",
             "https://twitter.com" to ".twitter.com"
         )
-        val curHost = Uri.parse(currentUrl).host
+        val curHost = Uri.parse(currentUrl).host?.lowercase(Locale.US)
         if (!curHost.isNullOrBlank()) {
-            targets.add("https://$curHost" to ".$curHost")
+            val normalized = when {
+                curHost.endsWith("youtube.com") -> ".youtube.com"
+                curHost.endsWith("google.com") -> ".google.com"
+                else -> if (curHost.startsWith(".")) curHost else ".$curHost"
+            }
+            if (targets.none { it.second == normalized && it.first.contains(curHost) }) {
+                targets.add("https://$curHost" to normalized)
+            }
         }
 
         val map = linkedMapOf<String, String>()
@@ -282,7 +314,7 @@ class MainActivity : AppCompatActivity() {
                 if (idx > 0) {
                     val name = pair.substring(0, idx).trim()
                     val value = pair.substring(idx + 1).trim()
-                    if (name.isNotBlank()) {
+                    if (name.isNotBlank() && value.isNotBlank()) {
                         val line = "$domain\tTRUE\t/\tTRUE\t2147483647\t$name\t$value"
                         map["$domain|$name"] = line
                     }
@@ -298,14 +330,14 @@ class MainActivity : AppCompatActivity() {
         return map.size
     }
 
-    // ====================== بررسی فایل مستقیم برای پشتیبانی از تمام لینک‌ها ======================
+    // ====================== بررسی فایل مستقیم ======================
     private fun probeDirectUrl(urlStr: String): JSONObject? {
         return try {
             var conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "HEAD"
                 instanceFollowRedirects = true
-                connectTimeout = 12000
-                readTimeout = 12000
+                connectTimeout = 8000
+                readTimeout = 8000
                 setRequestProperty("User-Agent", LocalEngine.USER_AGENT)
             }
             var code = conn.responseCode
@@ -314,8 +346,8 @@ class MainActivity : AppCompatActivity() {
                 conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     instanceFollowRedirects = true
-                    connectTimeout = 12000
-                    readTimeout = 12000
+                    connectTimeout = 8000
+                    readTimeout = 8000
                     setRequestProperty("User-Agent", LocalEngine.USER_AGENT)
                     setRequestProperty("Range", "bytes=0-0")
                 }
@@ -361,6 +393,52 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun testSingleEndpoint(label: String, targetUrl: String): JSONObject {
+        val start = System.currentTimeMillis()
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                instanceFollowRedirects = true
+                connectTimeout = 8000
+                readTimeout = 8000
+                setRequestProperty("User-Agent", LocalEngine.USER_AGENT)
+            }
+            var code = conn.responseCode
+            if (code == 405 || code == 403) {
+                conn.disconnect()
+                conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = true
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    setRequestProperty("User-Agent", LocalEngine.USER_AGENT)
+                    setRequestProperty("Range", "bytes=0-100")
+                }
+                code = conn.responseCode
+            }
+            val ms = System.currentTimeMillis() - start
+            JSONObject().apply {
+                put("name", label)
+                put("ok", code in 200..399)
+                put("code", code)
+                put("ms", ms)
+                put("err", "")
+            }
+        } catch (e: Exception) {
+            val ms = System.currentTimeMillis() - start
+            JSONObject().apply {
+                put("name", label)
+                put("ok", false)
+                put("code", 0)
+                put("ms", ms)
+                put("err", formatThrowable(e).take(120))
+            }
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
     inner class NativeBridge {
 
         @JavascriptInterface
@@ -370,38 +448,89 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun copyText(text: String) {
+            runOnUiThread {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("ali_dl", text))
+            }
+        }
+
+        @JavascriptInterface
         fun openLoginBrowser(url: String) {
             showCookieLoginDialog(url.ifBlank { "https://m.youtube.com" })
         }
 
         @JavascriptInterface
+        fun cancelInspect() {
+            inspectSeq.incrementAndGet()
+            val proc = activeInspectProcId
+            activeInspectProcId = null
+            if (proc != null) {
+                scope.launch {
+                    try { YoutubeDL.getInstance().destroyProcessById(proc) } catch (_: Exception) {}
+                }
+            }
+            sendToWeb(
+                "inspect_result",
+                JSONObject()
+                    .put("ok", false)
+                    .put("cancelled", true)
+                    .put("error", "بررسی لینک لغو شد.")
+                    .toString()
+            )
+        }
+
+        @JavascriptInterface
+        fun testNetwork() {
+            scope.launch {
+                val arr = JSONArray()
+                arr.put(testSingleEndpoint("YouTube", "https://www.youtube.com"))
+                arr.put(testSingleEndpoint("GitHub", "https://github.com"))
+                arr.put(testSingleEndpoint("GitHub Releases API", "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"))
+                sendToWeb("net_test_result", JSONObject().put("results", arr).toString())
+            }
+        }
+
+        @JavascriptInterface
         fun inspectUrl(rawUrl: String) {
+            val mySeq = inspectSeq.incrementAndGet()
+            val oldProc = activeInspectProcId
+            if (oldProc != null) {
+                try { YoutubeDL.getInstance().destroyProcessById(oldProc) } catch (_: Exception) {}
+            }
+
             scope.launch {
                 val url = rawUrl.trim()
+                val isYt = LocalEngine.isYoutubeUrl(url)
                 try {
-                    // ۱. تشخیص سریع پسوند فایل مستقیم
-                    val pathLow = (Uri.parse(url).path ?: "").lowercase(Locale.US)
-                    val directExts = listOf(".zip", ".rar", ".7z", ".apk", ".pdf", ".exe", ".iso", ".tar", ".gz", ".bin", ".dmg", ".msi", ".mkv", ".avi", ".docx", ".xlsx")
-                    if (directExts.any { pathLow.endsWith(it) }) {
-                        val direct = probeDirectUrl(url)
-                        if (direct != null) {
-                            sendToWeb("inspect_result", direct.toString())
-                            return@launch
+                    // ۱. تشخیص سریع پسوند فایل مستقیم (برای لینک‌های غیریوتیوب)
+                    if (!isYt) {
+                        val pathLow = (Uri.parse(url).path ?: "").lowercase(Locale.US)
+                        val directExts = listOf(".zip", ".rar", ".7z", ".apk", ".pdf", ".exe", ".iso", ".tar", ".gz", ".bin", ".dmg", ".msi", ".mkv", ".avi", ".docx", ".xlsx")
+                        if (directExts.any { pathLow.endsWith(it) }) {
+                            sendToWeb("inspect_progress", JSONObject().put("msg", "در حال بررسی فایل مستقیم...").toString())
+                            val direct = probeDirectUrl(url)
+                            if (inspectSeq.get() != mySeq) return@launch
+                            if (direct != null) {
+                                sendToWeb("inspect_result", direct.toString())
+                                return@launch
+                            }
                         }
                     }
 
+                    sendToWeb("inspect_progress", JSONObject().put("msg", "در حال آماده‌سازی موتور yt-dlp...").toString())
                     LocalEngine.initEngines(applicationContext)
+                    if (inspectSeq.get() != mySeq) return@launch
+
                     val isPlaylistLink = url.contains("/playlist?") ||
                         (url.contains("list=") && !url.contains("v=") && !url.contains("youtu.be/")) ||
                         url.contains("/sets/")
 
                     val hasCk = LocalEngine.getCookieFile(applicationContext).let { it.exists() && it.length() > 10 }
-                    val strategies = if (LocalEngine.isYoutubeUrl(url)) {
+                    val strategies = if (isYt) {
                         buildList {
                             if (hasCk) add("cookies")
                             add("android_vr")
-                            add("tv_embedded")
-                            add("ios")
                             add("default")
                         }
                     } else {
@@ -413,13 +542,43 @@ class MainActivity : AppCompatActivity() {
 
                     var rawJson: JSONObject? = null
                     var usedClient = "default"
-                    var lastErr = ""
+                    val attemptErrors = mutableListOf<String>()
 
-                    for (st in strategies) {
+                    for ((idx, st) in strategies.withIndex()) {
+                        if (inspectSeq.get() != mySeq) return@launch
+                        val label = when (st) {
+                            "cookies" -> "بررسی با کوکی ذخیره‌شده"
+                            "android_vr" -> "بررسی با کلاینت android_vr"
+                            else -> "بررسی با حالت پیش‌فرض"
+                        }
+                        sendToWeb(
+                            "inspect_progress",
+                            JSONObject()
+                                .put("msg", "تلاش ${idx + 1} از ${strategies.size}: $label (حداکثر ۲۵ ثانیه)...")
+                                .toString()
+                        )
+
+                        val procId = "inspect_${mySeq}_$idx"
+                        activeInspectProcId = procId
+                        val done = AtomicBoolean(false)
+                        val timedOut = AtomicBoolean(false)
+                        val watchdog = scope.launch {
+                            delay(25_000L)
+                            if (!done.get()) {
+                                timedOut.set(true)
+                                try { YoutubeDL.getInstance().destroyProcessById(procId) } catch (_: Exception) {}
+                            }
+                        }
+
                         try {
                             val req = YoutubeDLRequest(url)
                             req.addOption("-J")
+                            req.addOption("--skip-download")
                             req.addOption("--no-warnings")
+                            req.addOption("--no-check-certificates")
+                            req.addOption("--socket-timeout", "12")
+                            req.addOption("--retries", "1")
+                            req.addOption("--extractor-retries", "1")
                             if (isPlaylistLink) {
                                 req.addOption("--flat-playlist")
                                 req.addOption("--yes-playlist")
@@ -429,34 +588,65 @@ class MainActivity : AppCompatActivity() {
                             when (st) {
                                 "cookies" -> req.addOption("--cookies", LocalEngine.getCookieFile(applicationContext).absolutePath)
                                 "android_vr" -> req.addOption("--extractor-args", "youtube:player_client=android_vr")
-                                "tv_embedded" -> req.addOption("--extractor-args", "youtube:player_client=tv_embedded")
-                                "ios" -> req.addOption("--extractor-args", "youtube:player_client=ios")
                             }
-                            val resp = YoutubeDL.getInstance().execute(req)
-                            rawJson = JSONObject(resp.out)
+
+                            val resp = YoutubeDL.getInstance().execute(req, procId) { _, _, _ -> }
+                            if (inspectSeq.get() != mySeq) return@launch
+
+                            val outText = (resp.out ?: "").trim()
+                            if (outText.isBlank() || !outText.startsWith("{")) {
+                                val stderrHint = (resp.err ?: "خروجی خالی از yt-dlp").trim()
+                                throw Exception(stderrHint.take(260))
+                            }
+                            rawJson = JSONObject(outText)
                             usedClient = st
                             break
                         } catch (e: Exception) {
-                            lastErr = e.message ?: "خطا در بررسی لینک"
+                            if (inspectSeq.get() != mySeq) return@launch
+                            val reason = if (timedOut.get()) {
+                                "تایم‌اوت (بیش از ۲۵ ثانیه پاسخ نیامد)"
+                            } else {
+                                formatThrowable(e)
+                            }
+                            attemptErrors.add("[$st] $reason")
+                        } finally {
+                            done.set(true)
+                            watchdog.cancel()
+                            if (activeInspectProcId == procId) activeInspectProcId = null
                         }
                     }
 
-                    // اگر yt-dlp نتوانست، به عنوان فایل مستقیم بررسی کن
                     val nullableRaw = rawJson
                     if (nullableRaw == null) {
-                        val direct = probeDirectUrl(url)
-                        if (direct != null) {
-                            sendToWeb("inspect_result", direct.toString())
-                            return@launch
+                        // فقط برای لینک‌های غیریوتیوب فایل مستقیم بررسی شود
+                        if (!isYt) {
+                            sendToWeb("inspect_progress", JSONObject().put("msg", "بررسی به عنوان لینک فایل مستقیم...").toString())
+                            val direct = probeDirectUrl(url)
+                            if (inspectSeq.get() != mySeq) return@launch
+                            if (direct != null) {
+                                sendToWeb("inspect_result", direct.toString())
+                                return@launch
+                            }
                         }
-                        val low = lastErr.lowercase(Locale.US)
+
+                        val combinedErr = attemptErrors.joinToString("\n")
+                        val low = combinedErr.lowercase(Locale.US)
                         val needsAuth = low.contains("sign in") || low.contains("bot") || low.contains("login") || low.contains("cookie")
+                        val hasTimeout = low.contains("تایم‌اوت") || low.contains("timed out") || low.contains("timeout")
+
+                        val shortMsg = when {
+                            hasTimeout && isYt -> "یوتیوب یا سرور VPN خیلی کند است و در مهلت ۲۵ ثانیه پاسخ نداد. سرور VPN را عوض کن و در تنظیمات «تست اتصال» بزن."
+                            needsAuth -> "یوتیوب دسترسی را محدود کرده (خطای ورود/ربات). احتمالاً نسخه داخلی yt-dlp قدیمی شده یا کوکی باید دوباره ذخیره شود."
+                            else -> attemptErrors.lastOrNull() ?: "خطا در بررسی لینک"
+                        }
+
                         sendToWeb(
                             "inspect_result",
                             JSONObject()
                                 .put("ok", false)
                                 .put("needs_auth", needsAuth)
-                                .put("error", lastErr.take(280))
+                                .put("error", shortMsg)
+                                .put("details", combinedErr.take(900))
                                 .toString()
                         )
                         return@launch
@@ -585,7 +775,6 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
 
-                    // زیرنویس‌های موجود
                     val subLangs = linkedSetOf<String>()
                     listOf("subtitles", "automatic_captions").forEach { key ->
                         val obj = raw.optJSONObject(key)
@@ -615,9 +804,14 @@ class MainActivity : AppCompatActivity() {
                     }
                     sendToWeb("inspect_result", out.toString())
                 } catch (e: Exception) {
+                    if (inspectSeq.get() != mySeq) return@launch
                     sendToWeb(
                         "inspect_result",
-                        JSONObject().put("ok", false).put("error", (e.message ?: "خطا در بررسی لینک").take(260)).toString()
+                        JSONObject()
+                            .put("ok", false)
+                            .put("error", formatThrowable(e))
+                            .put("details", e.javaClass.simpleName + ": " + formatThrowable(e))
+                            .toString()
                     )
                 }
             }
@@ -626,13 +820,25 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun searchYoutube(query: String) {
             scope.launch {
+                val procId = "search_${System.currentTimeMillis()}"
+                val done = AtomicBoolean(false)
+                val timedOut = AtomicBoolean(false)
+                val watchdog = scope.launch {
+                    delay(25_000L)
+                    if (!done.get()) {
+                        timedOut.set(true)
+                        try { YoutubeDL.getInstance().destroyProcessById(procId) } catch (_: Exception) {}
+                    }
+                }
                 try {
                     LocalEngine.initEngines(applicationContext)
                     val req = YoutubeDLRequest("ytsearch12:${query.trim()}")
                     req.addOption("-J")
                     req.addOption("--flat-playlist")
                     req.addOption("--no-warnings")
-                    val resp = YoutubeDL.getInstance().execute(req)
+                    req.addOption("--no-check-certificates")
+                    req.addOption("--socket-timeout", "12")
+                    val resp = YoutubeDL.getInstance().execute(req, procId) { _, _, _ -> }
                     val raw = JSONObject(resp.out)
                     val entries = raw.optJSONArray("entries") ?: JSONArray()
                     val results = JSONArray()
@@ -653,7 +859,11 @@ class MainActivity : AppCompatActivity() {
                     }
                     sendToWeb("search_result", JSONObject().put("ok", true).put("results", results).toString())
                 } catch (e: Exception) {
-                    sendToWeb("search_result", JSONObject().put("ok", false).put("error", (e.message ?: "خطا در جستجو").take(200)).toString())
+                    val msg = if (timedOut.get()) "جستجو بیش از ۲۵ ثانیه طول کشید (تایم‌اوت)." else formatThrowable(e)
+                    sendToWeb("search_result", JSONObject().put("ok", false).put("error", msg).toString())
+                } finally {
+                    done.set(true)
+                    watchdog.cancel()
                 }
             }
         }
@@ -748,7 +958,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     LocalEngine.initEngines(applicationContext)
                     val status = YoutubeDL.getInstance().updateYoutubeDL(applicationContext)
-                    LocalEngine.ytdlpVersion = YoutubeDL.getInstance().version(applicationContext) ?: ""
+                    LocalEngine.ytdlpVersion = YoutubeDL.getInstance().version(applicationContext) ?: "ready"
                     sendToWeb(
                         "update_result",
                         JSONObject()
@@ -760,7 +970,10 @@ class MainActivity : AppCompatActivity() {
                 } catch (e: Exception) {
                     sendToWeb(
                         "update_result",
-                        JSONObject().put("ok", false).put("error", (e.message ?: "خطا در بروزرسانی").take(200)).toString()
+                        JSONObject()
+                            .put("ok", false)
+                            .put("error", formatThrowable(e))
+                            .toString()
                     )
                 }
             }
