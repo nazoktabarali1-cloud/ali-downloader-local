@@ -78,6 +78,11 @@
     .badge.ok { background: rgba(34,197,94,0.16); color: var(--ok); }
     .badge.err { background: rgba(239,68,68,0.16); color: var(--err); }
     .badge.warn { background: rgba(245,158,11,0.16); color: var(--warn); }
+    .err-log {
+      margin-top: 8px; padding: 10px; border-radius: 10px; background: rgba(0,0,0,0.35);
+      border: 1px solid rgba(239,68,68,0.35); font-family: monospace; font-size: 11px;
+      line-height: 1.5; white-space: pre-wrap; word-break: break-word; color: #fca5a5;
+    }
     .progress-wrap { width: 100%; height: 10px; border-radius: 999px; background: rgba(148,163,184,0.2); overflow: hidden; margin: 8px 0; }
     .progress-bar { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--ok)); transition: width 0.25s; }
     .thumb { width: 112px; height: 68px; border-radius: 10px; object-fit: cover; flex-shrink: 0; background: var(--bg2); }
@@ -101,7 +106,7 @@
       <div class="brand-icon">⚡</div>
       <div>
         <div>Ali Downloader Pro</div>
-        <div class="muted" id="verText" style="font-size:10px">نسخه ۳ محلی • تمام لینک‌ها</div>
+        <div class="muted" id="verText" style="font-size:10px">نسخه ۳.۱ محلی • تشخیص خطای دقیق</div>
       </div>
     </div>
     <div class="pill">
@@ -259,9 +264,14 @@
       </div>
 
       <div class="card">
-        <div class="title"><span>🛠️ بروزرسانی موتور yt-dlp</span></div>
-        <div class="muted" style="margin-bottom:10px">پیشنهاد می‌شود یک‌بار پس از نصب این دکمه را بزنی تا آخرین نسخه yt-dlp برای یوتیوب و اینستاگرام دریافت شود:</div>
-        <button class="btn btn-full" id="updBtn" onclick="updateEngine()">🔄 بروزرسانی خودکار yt-dlp</button>
+        <div class="title"><span>🛠️ بروزرسانی موتور yt-dlp و تست اتصال</span></div>
+        <div class="muted" style="margin-bottom:10px">برای رفع خطای <b>failed to update youtube-dl</b> یا کندی یوتیوب، اول تست اتصال بزن تا مشخص شود ارتباط با گیت‌هاب و یوتیوب برقرار است یا خیر:</div>
+        <div class="grid-2">
+          <button class="btn btn-sm" id="updBtn" onclick="updateEngine()">🔄 بروزرسانی yt-dlp</button>
+          <button class="btn btn-ghost btn-sm" id="netBtn" onclick="runNetTest()">🧪 تست اتصال</button>
+        </div>
+        <div id="updBox" style="margin-top:8px"></div>
+        <div id="netBox" style="margin-top:8px"></div>
       </div>
 
       <div class="card">
@@ -290,6 +300,7 @@
   <script>
     let currentMode = "smart";
     let lastInfo = null;
+    window._lastInspectErr = "";
 
     function esc(s) {
       return String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
@@ -299,7 +310,7 @@
       el.textContent = msg;
       el.classList.add("show");
       clearTimeout(el._t);
-      el._t = setTimeout(() => el.classList.remove("show"), 2800);
+      el._t = setTimeout(() => el.classList.remove("show"), 3200);
     }
     function setTheme(t) {
       document.documentElement.setAttribute("data-theme", t);
@@ -333,6 +344,29 @@
       else toast("کلیپ‌بورد خالی است");
     }
 
+    function showInspectProgress(msg) {
+      document.getElementById("inspectBox").innerHTML = `
+        <div class="card">
+          <div class="row" style="justify-content:space-between">
+            <span class="badge warn">در حال بررسی</span>
+            <button class="btn btn-err btn-sm" onclick="cancelInspect()">✖️ لغو بررسی</button>
+          </div>
+          <div class="muted" style="margin-top:8px;line-height:1.6">⏳ ${esc(msg)}</div>
+        </div>`;
+    }
+
+    function cancelInspect() {
+      Android.cancelInspect();
+      document.getElementById("inspectBtn").disabled = false;
+      document.getElementById("inspectBtn").textContent = "🔍 بررسی هوشمند لینک";
+    }
+
+    function copyLastErr() {
+      if (!window._lastInspectErr) return;
+      Android.copyText(window._lastInspectErr);
+      toast("📋 متن خطا کپی شد");
+    }
+
     function inspectUrl(customUrl) {
       const u = (customUrl || document.getElementById("urlInput").value).trim();
       if (!u) return toast("ابتدا لینک را وارد کن");
@@ -340,7 +374,7 @@
       goTab("home");
       document.getElementById("inspectBtn").disabled = true;
       document.getElementById("inspectBtn").textContent = "⏳ در حال بررسی هوشمند...";
-      document.getElementById("inspectBox").innerHTML = `<div class="card"><div class="muted">در حال دریافت اطلاعات و کیفیت‌ها...</div></div>`;
+      showInspectProgress("شروع بررسی لینک...");
       Android.inspectUrl(u);
     }
 
@@ -418,15 +452,23 @@
       const box = document.getElementById("inspectBox");
 
       if (!d.ok) {
-        const authBtns = d.needs_auth ? `
+        if (d.cancelled) {
+          box.innerHTML = `<div class="card"><span class="badge warn">لغو شد</span><div class="muted" style="margin-top:8px">${esc(d.error)}</div></div>`;
+          return;
+        }
+        window._lastInspectErr = (d.details || d.error || "").trim();
+        const detailsHtml = d.details ? `<div class="err-log" dir="ltr">${esc(d.details)}</div>` : "";
+        const authBtns = `
           <div class="row-wrap" style="margin-top:10px">
-            <button class="btn btn-ok btn-sm" onclick="Android.openLoginBrowser('https://m.youtube.com')">🔑 ورود سریع (دریافت کوکی)</button>
-            <button class="btn btn-ghost btn-sm" onclick="goTab('settings');updateEngine()">🔄 بروزرسانی yt-dlp</button>
-          </div>` : "";
+            ${d.needs_auth ? `<button class="btn btn-ok btn-sm" onclick="Android.openLoginBrowser('https://m.youtube.com')">🔑 ورود مجدد (کوکی)</button>` : ""}
+            <button class="btn btn-ghost btn-sm" onclick="goTab('settings');runNetTest()">🧪 تست اتصال</button>
+            <button class="btn btn-ghost btn-sm" onclick="copyLastErr()">📋 کپی متن خطا</button>
+          </div>`;
         box.innerHTML = `
           <div class="card">
             <span class="badge err">خطا</span>
             <div style="margin-top:8px;font-size:13px;line-height:1.6">${esc(d.error)}</div>
+            ${detailsHtml}
             ${authBtns}
           </div>`;
         return;
@@ -434,7 +476,6 @@
 
       lastInfo = d;
 
-      // فایل مستقیم شناسایی‌شده خودکار
       if (d.is_direct) {
         box.innerHTML = `
           <div class="card">
@@ -446,7 +487,6 @@
         return;
       }
 
-      // حالت پلی‌لیست / چنداسلایدی
       if (d.is_playlist) {
         const rows = (d.entries || []).map(e => `
           <div class="item">
@@ -467,7 +507,6 @@
         return;
       }
 
-      // تک ویدیو
       const qHtml = (d.qualities || []).map(q => `
         <div class="item">
           <div>
@@ -491,7 +530,7 @@
             ${d.thumbnail ? `<img class="thumb" src="${esc(d.thumbnail)}" alt="" />` : ""}
             <div style="flex:1;min-width:0">
               <div style="font-weight:700;font-size:13px;line-height:1.5">${esc(d.title)}</div>
-              <div class="muted" style="margin-top:4px">${esc(d.uploader)} • ⏱ ${esc(d.duration_text)}</div>
+              <div class="muted" style="margin-top:4px">${esc(d.uploader)} • ⏱ ${esc(d.duration_text)} • (${esc(d.yt_client)})</div>
             </div>
           </div>
           <div class="muted" style="font-weight:700;margin-bottom:6px">🎞 کیفیت‌های ویدیو:</div>
@@ -627,9 +666,33 @@
     function updateEngine() {
       const btn = document.getElementById("updBtn");
       btn.disabled = true;
-      btn.textContent = "⏳ در حال بروزرسانی yt-dlp...";
+      btn.textContent = "⏳ در حال بروزرسانی...";
+      document.getElementById("updBox").innerHTML = `<div class="muted">در حال ارتباط با گیت‌هاب...</div>`;
       Android.updateYtDlp();
     }
+
+    function runNetTest() {
+      const btn = document.getElementById("netBtn");
+      btn.disabled = true;
+      btn.textContent = "⏳ در حال تست...";
+      document.getElementById("netBox").innerHTML = `<div class="muted">در حال تست YouTube و GitHub...</div>`;
+      Android.testNetwork();
+    }
+
+    function renderNetTest(d) {
+      const btn = document.getElementById("netBtn");
+      btn.disabled = false;
+      btn.textContent = "🧪 تست اتصال";
+      const rows = (d.results || []).map(r => `
+        <div class="item">
+          <div style="min-width:0;flex:1">
+            <div style="font-weight:700;font-size:12px">${r.ok ? "✅" : "❌"} ${esc(r.name)}</div>
+            <div class="muted">${r.ok ? ("HTTP " + r.code + " • " + r.ms + "ms") : esc(r.err || ("HTTP " + r.code))}</div>
+          </div>
+        </div>`).join("");
+      document.getElementById("netBox").innerHTML = rows;
+    }
+
     function saveCookies() { Android.saveCookies(document.getElementById("cookieInput").value.trim()); }
     function clearCookies() { document.getElementById("cookieInput").value = ""; Android.saveCookies(""); }
     function refreshCookieBadge() { document.getElementById("ckBadge").textContent = Android.getCookieCount() + " رکورد"; }
@@ -646,10 +709,14 @@
           dot.className = "dot err";
           txt.textContent = "خطای موتور";
         }
+      } else if (event === "inspect_progress") {
+        showInspectProgress(data.msg || "در حال بررسی...");
       } else if (event === "inspect_result") {
         renderInspect(data);
       } else if (event === "search_result") {
         renderSearch(data);
+      } else if (event === "net_test_result") {
+        renderNetTest(data);
       } else if (event === "jobs") {
         renderJobs(data.jobs || []);
       } else if (event === "download_saved") {
@@ -659,12 +726,14 @@
       } else if (event === "update_result") {
         const btn = document.getElementById("updBtn");
         btn.disabled = false;
-        btn.textContent = "🔄 بروزرسانی خودکار yt-dlp";
+        btn.textContent = "🔄 بروزرسانی yt-dlp";
         if (data.ok) {
           document.getElementById("verText").textContent = "yt-dlp " + (data.version || "") + " • FFmpeg • aria2c";
-          toast("✅ موتور بروزرسانی شد (" + data.status + ")");
+          document.getElementById("updBox").innerHTML = `<span class="badge ok">آپدیت موفق: ${esc(data.status)} (${esc(data.version)})</span>`;
+          toast("✅ موتور بروزرسانی شد");
         } else {
-          toast("❌ " + data.error);
+          document.getElementById("updBox").innerHTML = `<div class="err-log" dir="ltr">${esc(data.error)}</div>`;
+          toast("❌ بروزرسانی ناموفق بود");
         }
       } else if (event === "cookie_saved") {
         document.getElementById("ckBadge").textContent = data.count + " رکورد";
