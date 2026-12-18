@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Ali Downloader Local</title>
+  <style>
+    :root {
+      --bg: #0b1020; --bg2: #121a30;
+      --card: rgba(255,255,255,0.06); --border: rgba(255,255,255,0.11);
+      --text: #f1f5f9; --muted: #94a3b8;
+      --accent: #38bdf8; --accent-soft: rgba(56,189,248,0.16);
+      --ok: #22c55e; --warn: #f59e0b; --err: #ef4444;
+    }
+    [data-theme="amoled"] { --bg:#000; --bg2:#0b0b10; }
+    [data-theme="light"] { --bg:#f1f5f9; --bg2:#fff; --card:#fff; --border:rgba(15,23,42,0.1); --text:#0f172a; --muted:#64748b; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0; font-family: Tahoma, system-ui, sans-serif;
+      background: radial-gradient(circle at top right, var(--accent-soft), transparent 45%), var(--bg);
+      color: var(--text); min-height: 100vh; padding-bottom: 84px;
+    }
+    header {
+      position: sticky; top: 0; z-index: 20;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 14px; background: rgba(11,16,32,0.88);
+      border-bottom: 1px solid var(--border);
+    }
+    [data-theme="light"] header { background: rgba(255,255,255,0.92); }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 15px; }
+    .brand-icon { width: 34px; height: 34px; border-radius: 10px; background: var(--accent-soft); border: 1px solid var(--accent); display: grid; place-items: center; }
+    .pill { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; background: var(--card); border: 1px solid var(--border); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+    .dot.ok { background: var(--ok); }
+    .dot.err { background: var(--err); }
+
+    main { max-width: 640px; margin: 0 auto; padding: 14px; }
+    .page { display: none; }
+    .page.active { display: block; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 14px; margin-bottom: 12px; }
+    .title { font-weight: 700; font-size: 14px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .muted { color: var(--muted); font-size: 12px; }
+
+    input[type="url"], input[type="text"], textarea, select {
+      width: 100%; padding: 11px 12px; border-radius: 12px;
+      border: 1px solid var(--border); background: var(--bg2); color: var(--text);
+      font-family: inherit; font-size: 13px; outline: none;
+    }
+    textarea { min-height: 90px; resize: vertical; }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .row-wrap { display: flex; gap: 8px; flex-wrap: wrap; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3,1fr); gap: 8px; }
+
+    .btn {
+      border: none; border-radius: 12px; padding: 10px 14px; font-family: inherit;
+      font-size: 13px; font-weight: 700; cursor: pointer; color: #fff; background: var(--accent);
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    }
+    .btn:disabled { opacity: 0.5; }
+    .btn-ghost { background: var(--card); color: var(--text); border: 1px solid var(--border); }
+    .btn-ok { background: var(--ok); }
+    .btn-warn { background: var(--warn); color: #111; }
+    .btn-err { background: var(--err); }
+    .btn-sm { padding: 7px 10px; font-size: 12px; border-radius: 10px; }
+    .btn-full { width: 100%; }
+
+    .chips { display: flex; gap: 8px; margin-bottom: 10px; }
+    .chip { flex: 1; text-align: center; padding: 8px; border-radius: 12px; font-size: 12px; font-weight: 700; background: var(--card); border: 1px solid var(--border); color: var(--muted); cursor: pointer; }
+    .chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
+
+    .item { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 12px; background: var(--bg2); border: 1px solid var(--border); margin-bottom: 8px; }
+    .switch-row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+    .switch-row:last-child { border-bottom: none; }
+    .switch-row input { width: 18px; height: 18px; accent-color: var(--accent); }
+    .badge { padding: 3px 8px; border-radius: 8px; font-size: 11px; font-weight: 700; background: var(--accent-soft); color: var(--accent); }
+    .badge.ok { background: rgba(34,197,94,0.16); color: var(--ok); }
+    .badge.err { background: rgba(239,68,68,0.16); color: var(--err); }
+    .progress-wrap { width: 100%; height: 10px; border-radius: 999px; background: rgba(148,163,184,0.2); overflow: hidden; margin: 8px 0; }
+    .progress-bar { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--ok)); transition: width 0.25s; }
+    .thumb { width: 110px; height: 68px; border-radius: 10px; object-fit: cover; flex-shrink: 0; background: var(--bg2); }
+
+    nav {
+      position: fixed; bottom: 0; left: 0; right: 0; z-index: 30;
+      display: grid; grid-template-columns: repeat(3, 1fr);
+      background: rgba(11,16,32,0.95); border-top: 1px solid var(--border); padding: 6px 4px 8px;
+    }
+    [data-theme="light"] nav { background: #fff; }
+    .nav-btn { background: none; border: none; color: var(--muted); font-family: inherit; display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; font-weight: 700; position: relative; padding: 4px; }
+    .nav-btn.active { color: var(--accent); }
+    .nav-badge { position: absolute; top: 0; left: 50%; transform: translateX(10px); background: var(--err); color: #fff; font-size: 10px; padding: 1px 6px; border-radius: 999px; display: none; }
+    #toast { position: fixed; bottom: 84px; left: 50%; transform: translateX(-50%); background: #0f172a; color: #fff; border: 1px solid var(--accent); padding: 9px 14px; border-radius: 12px; font-size: 12px; opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 50; }
+    #toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="brand-icon">⚡</div>
+      <div>
+        <div>Ali Downloader Local</div>
+        <div class="muted" id="verText" style="font-size:10px">موتور محلی داخل گوشی</div>
+      </div>
+    </div>
+    <div class="pill">
+      <span class="dot" id="engDot"></span>
+      <span id="engText">راه‌اندازی موتور...</span>
+    </div>
+  </header>
+
+  <main>
+    <!-- تب ۱: دانلود -->
+    <section id="p-home" class="page active">
+      <div class="chips">
+        <div class="chip active" onclick="setMode('media', this)">🎬 لینک ویدیو / رسانه</div>
+        <div class="chip" onclick="setMode('direct', this)">⚡ فایل مستقیم (aria2c)</div>
+      </div>
+
+      <div class="card">
+        <div class="title">
+          <span>🔗 آدرس لینک</span>
+          <button class="btn btn-ghost btn-sm" onclick="pasteUrl()">📋 چسباندن</button>
+        </div>
+        <input type="url" id="urlInput" placeholder="لینک یوتیوب، اینستاگرام، تیک‌تاک یا لینک مستقیم فایل..." />
+        <div class="row" style="margin-top:10px">
+          <button class="btn btn-full" id="inspectBtn" onclick="inspectUrl()">🔍 بررسی و نمایش کیفیت‌ها</button>
+          <button class="btn btn-warn btn-full" id="directBtn" style="display:none" onclick="startDirect()">⚡ دانلود مستقیم ۸ کاناله با aria2c</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <details>
+          <summary style="cursor:pointer;font-weight:700;font-size:13px">🎛️ تنظیمات پیشرفته (aria2c، برش زمانی، حذف تبلیغ)</summary>
+          <div style="margin-top:8px">
+            <label class="switch-row">
+              <span>⚡ شتاب‌دهنده ۸ کاناله aria2c</span>
+              <input type="checkbox" id="optAria2" checked />
+            </label>
+            <label class="switch-row">
+              <span>🚫 حذف خودکار تبلیغات یوتیوب (SponsorBlock)</span>
+              <input type="checkbox" id="optSponsor" />
+            </label>
+            <div class="grid-2" style="margin-top:10px">
+              <div>
+                <div class="muted" style="margin-bottom:4px">✂️ برش از (مثلاً 01:10)</div>
+                <input type="text" id="optStart" placeholder="اختیاری" />
+              </div>
+              <div>
+                <div class="muted" style="margin-bottom:4px">✂️ تا زمان (مثلاً 02:30)</div>
+                <input type="text" id="optEnd" placeholder="اختیاری" />
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <div id="inspectBox"></div>
+    </section>
+
+    <!-- تب ۲: مدیریت دانلودها -->
+    <section id="p-downloads" class="page">
+      <div class="card">
+        <div class="title">
+          <span>📥 دانلودهای زنده روی گوشی</span>
+          <button class="btn btn-ghost btn-sm" onclick="Android.refreshJobs()">🔄</button>
+        </div>
+        <div id="jobsBox"><div class="muted">دانلود فعالی وجود ندارد.</div></div>
+      </div>
+
+      <div class="card">
+        <div class="title">
+          <span>📁 فایل‌های ذخیره‌شده (Downloads/AliDownloader)</span>
+          <button class="btn btn-ghost btn-sm" onclick="clearSaved()">🗑 پاک لیست</button>
+        </div>
+        <div id="savedBox"><div class="muted">هنوز فایلی ذخیره نشده است.</div></div>
+      </div>
+    </section>
+
+    <!-- تب ۳: تنظیمات -->
+    <section id="p-settings" class="page">
+      <div class="card">
+        <div class="title"><span>🛠️ موتور محلی yt-dlp</span></div>
+        <div class="muted" style="margin-bottom:10px">هر زمان یوتیوب تغییرات جدیدی داد، بدون نیاز به ساخت دوباره APK، موتور دانلود را مستقیم اینجا بروزرسانی کن:</div>
+        <button class="btn btn-full" id="updBtn" onclick="updateEngine()">🔄 بروزرسانی خودکار yt-dlp</button>
+      </div>
+
+      <div class="card">
+        <div class="title">
+          <span>🍪 کوکی محلی (یوتیوب / اینستاگرام)</span>
+          <span class="badge" id="ckBadge">0 رکورد</span>
+        </div>
+        <textarea id="cookieInput" placeholder="متن فایل cookies.txt را اینجا بچسبان (برای ویدیوهای محدود یا اینستاگرام)..."></textarea>
+        <div class="row" style="margin-top:8px">
+          <button class="btn btn-full" onclick="saveCookies()">💾 ذخیره کوکی</button>
+          <button class="btn btn-err btn-sm" onclick="clearCookies()">حذف</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="title"><span>🎨 پوسته برنامه</span></div>
+        <div class="grid-3">
+          <button class="btn btn-ghost btn-sm" onclick="setTheme('dark')">🌙 تیره</button>
+          <button class="btn btn-ghost btn-sm" onclick="setTheme('amoled')">⬛ AMOLED</button>
+          <button class="btn btn-ghost btn-sm" onclick="setTheme('light')">☀️ روشن</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast"></div>
+
+  <nav>
+    <button class="nav-btn active" onclick="goTab('home', this)"><span>⬇️</span><span>دانلود</span></button>
+    <button class="nav-btn" onclick="goTab('downloads', this)">
+      <span>📊</span><span>مدیریت</span>
+      <span class="nav-badge" id="actBadge">0</span>
+    </button>
+    <button class="nav-btn" onclick="goTab('settings', this)"><span>⚙️</span><span>تنظیمات</span></button>
+  </nav>
+
+  <script>
+    let currentMode = "media";
+    let lastInfo = null;
+
+    function esc(s) {
+      return String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+    }
+    function toast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.remove("show"), 2600);
+    }
+    function setTheme(t) {
+      document.documentElement.setAttribute("data-theme", t);
+      localStorage.setItem("loc_theme", t);
+    }
+    setTheme(localStorage.getItem("loc_theme") || "dark");
+
+    function goTab(name, btn) {
+      document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
+      document.getElementById("p-" + name).classList.add("active");
+      document.querySelectorAll(".nav-btn").forEach(b => b.classList.remove("active"));
+      if (btn) btn.classList.add("active");
+      else document.querySelectorAll(".nav-btn")[["home","downloads","settings"].indexOf(name)]?.classList.add("active");
+      if (name === "downloads") { Android.refreshJobs(); renderSaved(); }
+      if (name === "settings") refreshCookieBadge();
+    }
+
+    function setMode(m, el) {
+      currentMode = m;
+      el.parentElement.querySelectorAll(".chip").forEach(c => c.classList.remove("active"));
+      el.classList.add("active");
+      document.getElementById("inspectBtn").style.display = m === "media" ? "inline-flex" : "none";
+      document.getElementById("directBtn").style.display = m === "direct" ? "inline-flex" : "none";
+    }
+
+    function pasteUrl() {
+      const txt = Android.getClipboard();
+      if (txt) { document.getElementById("urlInput").value = txt; toast("لینک چسبانده شد"); }
+      else toast("کلیپ‌بورد خالی است");
+    }
+
+    function inspectUrl() {
+      const u = document.getElementById("urlInput").value.trim();
+      if (!u) return toast("ابتدا لینک را وارد کن");
+      document.getElementById("inspectBtn").disabled = true;
+      document.getElementById("inspectBtn").textContent = "⏳ در حال بررسی روی گوشی...";
+      document.getElementById("inspectBox").innerHTML = `<div class="card"><div class="muted">در حال دریافت لیست کیفیت‌ها...</div></div>`;
+      Android.inspectUrl(u);
+    }
+
+    function startDirect() {
+      const u = document.getElementById("urlInput").value.trim();
+      if (!u) return toast("لینک مستقیم را وارد کن");
+      Android.startDownload(JSON.stringify({ url: u, mode: "direct", use_aria2: true }));
+      goTab("downloads");
+      toast("⚡ دانلود ۸ کاناله با aria2c شروع شد");
+    }
+
+    function launchDownload(mode, formatId = "", quality = "720") {
+      if (!lastInfo) return;
+      const payload = {
+        url: lastInfo.url,
+        title: lastInfo.title,
+        mode,
+        format_id: formatId,
+        quality,
+        audio_format: document.getElementById("audFmt")?.value || "mp3",
+        audio_bitrate: document.getElementById("audBit")?.value || "192",
+        use_aria2: document.getElementById("optAria2").checked,
+        sponsorblock: document.getElementById("optSponsor").checked,
+        clip_start: document.getElementById("optStart").value.trim(),
+        clip_end: document.getElementById("optEnd").value.trim()
+      };
+      Android.startDownload(JSON.stringify(payload));
+      goTab("downloads");
+      toast("🚀 دانلود مستقیم روی گوشی شروع شد");
+    }
+
+    function renderInspect(d) {
+      document.getElementById("inspectBtn").disabled = false;
+      document.getElementById("inspectBtn").textContent = "🔍 بررسی و نمایش کیفیت‌ها";
+      const box = document.getElementById("inspectBox");
+      if (!d.ok) {
+        box.innerHTML = `<div class="card"><span class="badge err">خطا</span><div style="margin-top:8px;font-size:13px">${esc(d.error)}</div></div>`;
+        return;
+      }
+      lastInfo = d;
+      const qHtml = (d.qualities || []).map(q => `
+        <div class="item">
+          <div>
+            <div style="font-weight:700;font-size:13px">🎬 ${esc(q.label)}</div>
+            <div class="muted">MP4 • حجم تقریبی: ${esc(q.size_text)}</div>
+          </div>
+          <button class="btn btn-sm" onclick="launchDownload('video','${esc(q.format_id)}','${esc(q.quality)}')">⬇️ دانلود</button>
+        </div>`).join("");
+
+      box.innerHTML = `
+        <div class="card">
+          <div class="row" style="align-items:flex-start;margin-bottom:12px">
+            ${d.thumbnail ? `<img class="thumb" src="${esc(d.thumbnail)}" alt="" />` : ""}
+            <div style="flex:1;min-width:0">
+              <div style="font-weight:700;font-size:13px;line-height:1.5">${esc(d.title)}</div>
+              <div class="muted" style="margin-top:4px">${esc(d.uploader)} • ⏱ ${esc(d.duration_text)}</div>
+            </div>
+          </div>
+          <div class="muted" style="font-weight:700;margin-bottom:6px">🎞 کیفیت‌های ویدیو:</div>
+          ${qHtml}
+          <div class="muted" style="font-weight:700;margin:10px 0 6px">🎵 استخراج صدا (با کاور و تگ):</div>
+          <div class="row">
+            <select id="audFmt"><option value="mp3">MP3</option><option value="m4a">M4A</option><option value="opus">OPUS</option></select>
+            <select id="audBit"><option value="128">128k</option><option value="192" selected>192k</option><option value="320">320k</option></select>
+            <button class="btn btn-ok btn-sm" style="white-space:nowrap" onclick="launchDownload('audio')">🎵 صدا</button>
+          </div>
+        </div>`;
+    }
+
+    function renderJobs(jobs) {
+      const box = document.getElementById("jobsBox");
+      const active = jobs.filter(j => j.status === "downloading" || j.status === "processing").length;
+      const badge = document.getElementById("actBadge");
+      badge.textContent = active;
+      badge.style.display = active > 0 ? "inline-block" : "none";
+
+      if (!jobs.length) { box.innerHTML = `<div class="muted">دانلود فعالی وجود ندارد.</div>`; return; }
+
+      box.innerHTML = jobs.map(j => {
+        const cls = j.status === "completed" ? "ok" : (j.status === "error" || j.status === "cancelled") ? "err" : "";
+        let btns = "";
+        if (j.status === "downloading" || j.status === "processing") {
+          btns = `<button class="btn btn-err btn-sm" onclick="Android.cancelJob('${esc(j.job_id)}')">✖️ لغو</button>`;
+        } else if (j.status === "completed" && j.saved_uri) {
+          btns = `
+            <button class="btn btn-ok btn-sm" onclick="Android.openFile('${esc(j.saved_uri)}','${esc(j.mime_type)}')">▶️ پخش / باز کردن</button>
+            <button class="btn btn-ghost btn-sm" onclick="Android.shareFile('${esc(j.saved_uri)}','${esc(j.mime_type)}')">📤 اشتراک</button>
+            <button class="btn btn-ghost btn-sm" onclick="Android.removeJob('${esc(j.job_id)}')">🗑</button>`;
+        } else {
+          btns = `<button class="btn btn-ghost btn-sm" onclick="Android.removeJob('${esc(j.job_id)}')">🗑 حذف</button>`;
+        }
+
+        return `
+          <div style="background:var(--bg2);border:1px solid var(--border);border-radius:14px;padding:12px;margin-bottom:10px">
+            <div class="row" style="justify-content:space-between;align-items:flex-start;margin-bottom:4px">
+              <div style="font-weight:700;font-size:13px;word-break:break-word">${esc(j.title)}</div>
+              <span class="badge ${cls}" style="white-space:nowrap">${esc(j.engine)}</span>
+            </div>
+            <div class="muted">${esc(j.stage_text)}</div>
+            <div class="progress-wrap"><div class="progress-bar" style="width:${Number(j.percent || 0)}%"></div></div>
+            <div class="row" style="justify-content:space-between;font-size:12px;color:var(--muted);margin-bottom:8px">
+              <span>📦 <b>${esc(j.downloaded_text)}</b> / ${esc(j.total_text)} (${Math.round(j.percent || 0)}٪)</span>
+              <span>⚡ ${esc(j.speed_text)}</span>
+            </div>
+            ${j.error ? `<div style="color:var(--err);font-size:12px;margin-bottom:8px">❌ ${esc(j.error)}</div>` : ""}
+            <div class="row-wrap">${btns}</div>
+          </div>`;
+      }).join("");
+    }
+
+    function saveCompletedItem(item) {
+      const list = JSON.parse(localStorage.getItem("loc_saved") || "[]");
+      list.unshift(item);
+      localStorage.setItem("loc_saved", JSON.stringify(list.slice(0, 40)));
+      renderSaved();
+      toast("✅ ذخیره شد در Downloads/AliDownloader");
+    }
+
+    function renderSaved() {
+      const list = JSON.parse(localStorage.getItem("loc_saved") || "[]");
+      const box = document.getElementById("savedBox");
+      if (!list.length) { box.innerHTML = `<div class="muted">هنوز فایلی ذخیره نشده است.</div>`; return; }
+      box.innerHTML = list.map(f => `
+        <div class="item">
+          <div style="min-width:0;flex:1">
+            <div style="font-weight:700;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(f.name)}</div>
+            <div class="muted">${esc(f.size)}</div>
+          </div>
+          <div class="row">
+            <button class="btn btn-ok btn-sm" onclick="Android.openFile('${esc(f.uri)}','${esc(f.mime)}')">▶️</button>
+            <button class="btn btn-ghost btn-sm" onclick="Android.shareFile('${esc(f.uri)}','${esc(f.mime)}')">📤</button>
+          </div>
+        </div>`).join("");
+    }
+    function clearSaved() { localStorage.removeItem("loc_saved"); renderSaved(); toast("لیست پاک شد"); }
+
+    function updateEngine() {
+      const btn = document.getElementById("updBtn");
+      btn.disabled = true;
+      btn.textContent = "⏳ در حال دریافت آخرین نسخه yt-dlp...";
+      Android.updateYtDlp();
+    }
+
+    function saveCookies() {
+      Android.saveCookies(document.getElementById("cookieInput").value.trim());
+    }
+    function clearCookies() {
+      document.getElementById("cookieInput").value = "";
+      Android.saveCookies("");
+    }
+    function refreshCookieBadge() {
+      document.getElementById("ckBadge").textContent = Android.getCookieCount() + " رکورد";
+    }
+
+    // دریافت رویدادها از موتور کاتلین
+    window.onNativeEvent = function(event, data) {
+      if (event === "engine_status") {
+        const dot = document.getElementById("engDot");
+        const txt = document.getElementById("engText");
+        if (data.ready) {
+          dot.className = "dot ok";
+          txt.textContent = "موتور محلی آماده";
+          document.getElementById("verText").textContent = "yt-dlp " + (data.version || "") + " • FFmpeg • aria2c";
+        } else {
+          dot.className = "dot err";
+          txt.textContent = "خطای موتور";
+          toast(data.error || "خطا در راه‌اندازی موتور");
+        }
+      } else if (event === "inspect_result") {
+        renderInspect(data);
+      } else if (event === "jobs") {
+        renderJobs(data.jobs || []);
+      } else if (event === "download_saved") {
+        saveCompletedItem(data);
+      } else if (event === "shared_url" && data.url) {
+        document.getElementById("urlInput").value = data.url;
+        goTab("home");
+        toast("لینک از اشتراک‌گذاری دریافت شد");
+        inspectUrl();
+      } else if (event === "update_result") {
+        const btn = document.getElementById("updBtn");
+        btn.disabled = false;
+        btn.textContent = "🔄 بروزرسانی خودکار yt-dlp";
+        if (data.ok) {
+          document.getElementById("verText").textContent = "yt-dlp " + (data.version || "") + " • FFmpeg • aria2c";
+          toast("✅ موتور بروزرسانی شد (" + data.status + ")");
+        } else {
+          toast("❌ " + data.error);
+        }
+      } else if (event === "cookie_saved") {
+        document.getElementById("ckBadge").textContent = data.count + " رکورد";
+        toast(data.count > 0 ? "✅ کوکی ذخیره شد" : "کوکی حذف شد");
+      }
+    };
+
+    renderSaved();
+  </script>
+</body>
+</html>
