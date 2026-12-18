@@ -28,7 +28,17 @@ jobs:
           gradle-version: '8.7'
 
       - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+        shell: bash
+        run: |
+          set +e
+          gradle assembleDebug --console=plain 2>&1 | tee build.log
+          RC=${PIPESTATUS[0]}
+          if [ "$RC" -ne 0 ]; then
+            echo "========== EXACT ERRORS =========="
+            grep -nE -A 2 "^[[:space:]]*e:|FAILURE:|What went wrong:|Execution failed for task" build.log | tail -n 60 || true
+            echo "=================================="
+            exit "$RC"
+          fi
 
       - name: Prepare arm64 APK
         run: |
