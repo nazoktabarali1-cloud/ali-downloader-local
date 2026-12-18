@@ -663,7 +663,7 @@ class MainActivity : AppCompatActivity() {
                         instanceFollowRedirects = true
                         setRequestProperty("User-Agent", LocalEngine.USER_AGENT)
                     }
-                    val bytes = conn.inputStream.readBytes()
+                    val bytes = conn.inputStream.use { it.readBytes() }
                     conn.disconnect()
                     val clean = (title.ifBlank { "thumbnail" }).replace(Regex("""[\\/*?:"<>|\r\n]+"""), "_").take(60) + ".jpg"
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
