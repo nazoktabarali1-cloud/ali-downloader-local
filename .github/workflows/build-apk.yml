@@ -78,14 +78,48 @@ jobs:
           tail -n 120 build_error.log
           exit $RC
 
-      - name: Verify Signed APKs
+      - name: Verify & Fix APK Signature (apksigner)
         shell: bash
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'ali123456' }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'ali_key' }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'ali123456' }}
         run: |
-          ls -lh app/build/outputs/apk/release/
           if ls app/build/outputs/apk/release/*unsigned*.apk >/dev/null 2>&1; then
             echo "ERROR: APK is still unsigned! Check app/build.gradle.kts signingConfig."
             exit 1
           fi
+
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BUILD_TOOLS=$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
+          echo "Using build-tools: $BUILD_TOOLS"
+
+          echo "### ✅ خروجی امضاشده و SHA-256" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+
+          for apk in app/build/outputs/apk/release/*.apk; do
+            echo "=== Checking $apk ==="
+            if ! "$BUILD_TOOLS/apksigner" verify --verbose "$apk"; then
+              echo "Re-aligning and re-signing $apk with apksigner..."
+              "$BUILD_TOOLS/zipalign" -f -p 4 "$apk" "${apk}.aligned"
+              "$BUILD_TOOLS/apksigner" sign \
+                --ks app/release.jks \
+                --ks-key-alias "$KEY_ALIAS" \
+                --ks-pass "pass:$KEYSTORE_PASSWORD" \
+                --key-pass "pass:$KEY_PASSWORD" \
+                --v1-signing-enabled true \
+                --v2-signing-enabled true \
+                --v4-signing-enabled false \
+                --out "$apk" \
+                "${apk}.aligned"
+              rm -f "${apk}.aligned"
+              "$BUILD_TOOLS/apksigner" verify --verbose "$apk"
+            fi
+            sha256sum "$apk" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
+          rm -f app/build/outputs/apk/release/*.idsig
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Show Error Summary on Failure
         if: failure()
