@@ -34,7 +34,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -79,7 +78,6 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
-// پالت رنگی AMOLED مشکی خالص + افکت شیشه‌ای
 private val AmoledBg = Color(0xFF000000)
 private val GlassFill = Color(0x16FFFFFF)
 private val GlassFillStrong = Color(0x24FFFFFF)
@@ -100,7 +98,6 @@ class MainActivity : ComponentActivity() {
     @Volatile
     private var activeInspectProcId: String? = null
 
-    // استیت‌های زنده UI
     private val engineReady = mutableStateOf(false)
     private val engineVersion = mutableStateOf("در حال راه‌اندازی...")
     private val engineError = mutableStateOf("")
@@ -322,7 +319,6 @@ class MainActivity : ComponentActivity() {
         scope.cancel()
     }
 
-    // ====================== منطق بررسی لینک و جستجو ======================
     private fun cancelInspect() {
         inspectSeq.incrementAndGet()
         val proc = activeInspectProcId
@@ -794,7 +790,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // ====================== ارسال دستورات به DownloadService ======================
     private fun startDownload(payload: JSONObject) {
         val intent = Intent(this, DownloadService::class.java).apply {
             action = DownloadService.ACTION_START
@@ -849,7 +844,6 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) {}
     }
 
-    // ====================== ورود به حساب برای دریافت خودکار کوکی ======================
     @SuppressLint("SetJavaScriptEnabled")
     private fun showCookieLoginDialog(startUrl: String) {
         val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
@@ -980,7 +974,6 @@ class MainActivity : ComponentActivity() {
         return if (idx >= 2) String.format(Locale.US, "%.1f %s", v, units[idx]) else String.format(Locale.US, "%.0f %s", v, units[idx])
     }
 
-    // ====================== رابط کاربری Jetpack Compose (AMOLED Glass) ======================
     @Composable
     private fun AliDownloaderApp() {
         var currentTab by remember { mutableIntStateOf(0) }
@@ -1725,6 +1718,7 @@ class MainActivity : ComponentActivity() {
         onDownloadAudio: (String, String) -> Unit
     ) {
         var query by remember { mutableStateOf("") }
+        val results = searchResults.value
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 4.dp)) {
             GlassCard {
                 Text("جستجوی مستقیم در یوتیوب", fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -1750,7 +1744,8 @@ class MainActivity : ComponentActivity() {
                 GlassCard { Text(searchError.value, color = AccentErr, fontSize = 12.sp) }
             }
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(searchResults.value) { item ->
+                items(results.size) { i ->
+                    val item = results[i]
                     GlassCard {
                         Text(item.optString("title"), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         Text("${item.optString("channel")} • ${item.optString("duration_text")}", fontSize = 11.sp, color = TextMuted)
@@ -1858,8 +1853,10 @@ class MainActivity : ComponentActivity() {
 
             if (showLogs) {
                 val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+                val currentLogs = logsList.value
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(logsList.value) { lg ->
+                    items(currentLogs.size) { i ->
+                        val lg = currentLogs[i]
                         val lvl = lg.optString("level")
                         val clr = if (lvl == "error") AccentErr else if (lvl == "warn") AccentWarn else AccentCyan
                         GlassCard {
@@ -1873,8 +1870,8 @@ class MainActivity : ComponentActivity() {
                 }
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(filtered, key = { it.optString("job_id") }) { job ->
-                        JobCard(job)
+                    items(filtered.size) { i ->
+                        JobCard(filtered[i])
                     }
                 }
             }
@@ -2050,7 +2047,6 @@ class MainActivity : ComponentActivity() {
                 .padding(horizontal = 14.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // زبان برنامه
             GlassCard {
                 Text(s.languageTitle, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Spacer(Modifier.height(8.dp))
@@ -2066,7 +2062,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // صف و همزمانی
             GlassCard {
                 Text("مدیریت صف و همزمانی", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Spacer(Modifier.height(6.dp))
@@ -2082,7 +2077,6 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            // زمان‌بندی دانلودها
             GlassCard {
                 Text(s.scheduleTitle, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Spacer(Modifier.height(6.dp))
@@ -2136,7 +2130,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // مدیریت حافظه و پوشه‌بندی
             GlassCard {
                 Text("مدیریت حافظه و پوشه‌بندی", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Spacer(Modifier.height(6.dp))
@@ -2167,7 +2160,6 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            // پروکسی، سرعت و امنیت
             GlassCard {
                 Text("پروکسی، سرعت و امنیت", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Spacer(Modifier.height(6.dp))
@@ -2268,7 +2260,6 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            // VirusTotal & Mirror
             GlassCard {
                 Text("امنیت (VirusTotal) و آینه Mirror", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Spacer(Modifier.height(6.dp))
@@ -2309,7 +2300,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // کوکی‌ها
             GlassCard {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("ورود و دریافت خودکار کوکی", fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -2327,7 +2317,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // آپدیت yt-dlp و تست اتصال
             GlassCard {
                 Text("موتور yt-dlp و تست اتصال", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Spacer(Modifier.height(8.dp))
@@ -2362,7 +2351,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // آپدیت خود برنامه از GitHub Releases
             GlassCard {
                 Text("به‌روزرسانی خود برنامه", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Spacer(Modifier.height(6.dp))
@@ -2420,7 +2408,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // بک‌آپ و بازیابی کامل
             GlassCard {
                 Text("بک‌آپ و بازیابی کامل", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Spacer(Modifier.height(6.dp))
