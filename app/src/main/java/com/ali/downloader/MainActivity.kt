@@ -2606,7 +2606,7 @@ class MainActivity : ComponentActivity() {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassButton("شروع دانلود", {
                         val f = torrentFile ?: return@GlassButton
-                        val chosen = entries.map { it.index }.filter { selected[it.index] == true }.joinToString(",")
+                        val chosen = entries.filter { selected[it.index] == true }.map { it.index }.joinToString(",")
                         startDownload(
                             JSONObject()
                                 .put("url", f.absolutePath)
