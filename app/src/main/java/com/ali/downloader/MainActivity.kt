@@ -2595,7 +2595,8 @@ class MainActivity : ComponentActivity() {
                 if (entries.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
-                        items(entries, key = { it.index }) { ent ->
+                        items(entries.size) { i ->
+                            val ent = entries[i]
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
