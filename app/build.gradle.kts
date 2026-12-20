@@ -15,6 +15,17 @@ android {
         versionName = "3.2.0"
     }
 
+    signingConfigs {
+        create("release") {
+            storeFile = file(System.getenv("KEYSTORE_PATH") ?: "release.jks")
+            storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "ali123456"
+            keyAlias = System.getenv("KEY_ALIAS") ?: "ali_key"
+            keyPassword = System.getenv("KEY_PASSWORD") ?: "ali123456"
+            enableV1Signing = true
+            enableV2Signing = true
+        }
+    }
+
     buildFeatures {
         compose = true
     }
@@ -26,6 +37,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 
@@ -60,7 +72,6 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
-    // Jetpack Compose + Material 3
     implementation(platform("androidx.compose:compose-bom:2024.06.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
@@ -68,7 +79,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // موتورهای محلی yt-dlp، FFmpeg و aria2c داخل خود APK
     implementation("io.github.junkfood02.youtubedl-android:library:0.17.2")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.17.2")
     implementation("io.github.junkfood02.youtubedl-android:aria2c:0.17.2")
