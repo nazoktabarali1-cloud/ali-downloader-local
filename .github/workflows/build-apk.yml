@@ -7,6 +7,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,8 +29,44 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build APK (with error capture)
+      - name: Extract App Version
+        id: app_ver
         shell: bash
+        run: |
+          VER=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "version=${VER:-3.2.0}" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare Release Keystore (v1 + v2)
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "Using keystore from GitHub Secrets..."
+            echo "$KEYSTORE_BASE64" | base64 --decode > app/release.jks
+          else
+            echo "No KEYSTORE_BASE64 secret found; generating release.jks automatically..."
+            keytool -genkeypair -v \
+              -keystore app/release.jks \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias "${KEY_ALIAS:-ali_key}" \
+              -storepass "${KEYSTORE_PASSWORD:-ali123456}" \
+              -keypass "${KEY_PASSWORD:-ali123456}" \
+              -dname "CN=Ali Downloader Pro, OU=Dev, O=Ali, L=Tehran, ST=Tehran, C=IR"
+          fi
+
+      - name: Build Signed Release APK (with error capture)
+        shell: bash
+        env:
+          KEYSTORE_PATH: release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'ali123456' }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'ali_key' }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'ali123456' }}
         run: |
           set +e
           if [ -f "./gradlew" ]; then
@@ -63,10 +102,23 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Upload APK Artifacts
+      - name: Upload Signed APK Artifacts
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: AliDownloaderPro-APKs
+          name: AliDownloaderPro-Signed-APKs
           path: app/build/outputs/apk/release/*.apk
           retention-days: 14
+
+      - name: Publish Signed APKs to GitHub Release
+        if: success() && github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.app_ver.outputs.version }}
+          name: Ali Downloader Pro v${{ steps.app_ver.outputs.version }}
+          body: |
+            نسخه امضاشده (v1 + v2) آماده نصب مستقیم روی اندروید.
+            - **arm64-v8a**: مناسب اکثر گوشی‌های جدید
+            - **armeabi-v7a**: مناسب گوشی‌های قدیمی‌تر ۳۲ بیتی
+          files: app/build/outputs/apk/release/*.apk
+          make_latest: true
