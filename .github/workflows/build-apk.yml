@@ -23,15 +23,23 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
 
-      - name: Make gradlew executable
-        run: chmod +x gradlew
-
-      - name: Build APK (with full error capture)
+      - name: Build APK (with error capture)
         shell: bash
         run: |
-          set -o pipefail
-          ./gradlew assembleRelease --stacktrace 2>&1 | tee build_error.log
+          set +e
+          if [ -f "./gradlew" ]; then
+            chmod +x gradlew
+            ./gradlew assembleRelease --stacktrace > build_error.log 2>&1
+          else
+            gradle assembleRelease --stacktrace > build_error.log 2>&1
+          fi
+          RC=$?
+          echo "=== BUILD EXIT CODE: $RC ==="
+          tail -n 120 build_error.log
+          exit $RC
 
       - name: Show Error Summary on Failure
         if: failure()
@@ -39,10 +47,12 @@ jobs:
         run: |
           echo "### ❌ خلاصه خطای بیلد" >> "$GITHUB_STEP_SUMMARY"
           echo '```text' >> "$GITHUB_STEP_SUMMARY"
-          grep -n -E "(FAILURE:|e: |error:|FAILED|What went wrong|Caused by:|Execution failed|Unresolved reference)" build_error.log | tail -n 100 >> "$GITHUB_STEP_SUMMARY" \vert{}\vert{} tail -n 80 build_error.log >> "$GITHUB_STEP_SUMMARY"
+          if [ -f build_error.log ]; then
+            grep -n -E "FAILURE:|e: |error:|FAILED|What went wrong|Caused by:|Execution failed|Unresolved reference" build_error.log | tail -n 100 >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "build_error.log پیدا نشد" >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          echo "========== ERROR LINES =========="
-          grep -n -E "(FAILURE:|e: |error:|FAILED|What went wrong|Caused by:|Execution failed|Unresolved reference)" build_error.log | tail -n 100 || tail -n 80 build_error.log
 
       - name: Upload build_error.log on Failure
         if: failure()
@@ -50,6 +60,7 @@ jobs:
         with:
           name: build-error-log
           path: build_error.log
+          if-no-files-found: ignore
           retention-days: 7
 
       - name: Upload APK Artifacts
