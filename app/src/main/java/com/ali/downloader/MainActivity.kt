@@ -12,6 +12,7 @@ import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.view.Gravity
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -120,6 +121,9 @@ class MainActivity : ComponentActivity() {
 
     private val netConfig = mutableStateOf(NetworkConfig())
     private val scheduleConfig = mutableStateOf(ScheduleConfig())
+    private val speedProfileConfig = mutableStateOf(SpeedProfileConfig())
+    private val duplicatePolicy = mutableStateOf(DuplicatePolicy.AUTO_RENAME)
+    private val pinEnabledState = mutableStateOf(false)
     private val appLangCode = mutableStateOf("fa")
     private val hashResultsMap = mutableStateMapOf<String, String>()
 
@@ -142,6 +146,9 @@ class MainActivity : ComponentActivity() {
         LocalEngine.loadState(applicationContext)
         netConfig.value = AppConfigStore.load(applicationContext)
         scheduleConfig.value = ScheduleStore.load(applicationContext)
+        speedProfileConfig.value = SpeedProfileStore.load(applicationContext)
+        duplicatePolicy.value = DuplicatePolicyStore.load(applicationContext)
+        pinEnabledState.value = PinLockStore.isEnabled(applicationContext)
         appLangCode.value = AppLang.load(applicationContext)
         cookieCount.value = getCookieCount()
         maxConcurrent.value = LocalEngine.maxConcurrent
@@ -261,7 +268,27 @@ class MainActivity : ComponentActivity() {
                     val arr = obj.optJSONArray("jobs") ?: JSONArray()
                     val list = ArrayList<JSONObject>(arr.length())
                     for (i in 0 until arr.length()) {
-                        arr.optJSONObject(i)?.let { list.add(it) }
+                        val j = arr.optJSONObject(i) ?: continue
+                        list.add(j)
+                        if (j.optString("status") == "downloading") {
+                            val jobId = j.optString("job_id")
+                            val speedBps = j.optLong("speed_bps", -1L).let {
+                                if (it >= 0L) it else parseHumanBytes(j.optString("speed_text"))
+                            }
+                            val dlBytes = j.optLong("downloaded_bytes", -1L).let {
+                                if (it >= 0L) it else parseHumanBytes(j.optString("downloaded_text"))
+                            }
+                            val totalBytes = j.optLong("total_bytes", -1L).let {
+                                if (it >= 0L) it else parseHumanBytes(j.optString("total_text"))
+                            }
+                            DownloadTelemetryStore.record(
+                                jobId = jobId,
+                                speedBps = speedBps,
+                                downloadedBytes = dlBytes,
+                                totalBytes = totalBytes,
+                                percent = j.optDouble("percent", 0.0).toFloat()
+                            )
+                        }
                     }
                     jobsList.value = list
                     maxConcurrent.value = obj.optInt("max_concurrent", LocalEngine.maxConcurrent)
@@ -279,6 +306,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
         } catch (_: Exception) {
+        }
+    }
+
+    private fun parseHumanBytes(raw: String): Long {
+        val clean = raw.replace("/s", "", ignoreCase = true).trim()
+        val m = Regex("""(\d+(?:\.\d+)?)\s*(B|KB|KiB|MB|MiB|GB|GiB)""", RegexOption.IGNORE_CASE).find(clean)
+            ?: return 0L
+        val num = m.groupValues[1].toDoubleOrNull() ?: return 0L
+        return when (m.groupValues[2].uppercase(Locale.US)) {
+            "GB", "GIB" -> (num * 1024.0 * 1024.0 * 1024.0).toLong()
+            "MB", "MIB" -> (num * 1024.0 * 1024.0).toLong()
+            "KB", "KIB" -> (num * 1024.0).toLong()
+            else -> num.toLong()
         }
     }
 
@@ -791,6 +831,38 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startDownload(payload: JSONObject) {
+        // اعمال پروفایل سرعت روزانه / شبانه قبل از شروع دانلود
+        val spCfg = SpeedProfileStore.load(applicationContext)
+        if (spCfg.enabled) {
+            val activeLimit = SpeedProfileStore.activeSpeedLimitKbps(applicationContext, netConfig.value.speedLimitKbps)
+            if (activeLimit != netConfig.value.speedLimitKbps) {
+                val synced = netConfig.value.copy(speedLimitKbps = activeLimit)
+                netConfig.value = synced
+                AppConfigStore.save(applicationContext, synced)
+            }
+        }
+
+        // بررسی خودکار فایل / لینک تکراری
+        val url = payload.optString("url", "")
+        val desiredName = payload.optString("custom_name").ifBlank {
+            payload.optString("title").ifBlank { Uri.parse(url).lastPathSegment ?: "download.bin" }
+        }
+        val dlDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "AliDownloader")
+        val dupCheck = DuplicateGuard.check(
+            url = url,
+            targetDir = dlDir,
+            desiredName = desiredName,
+            existingJobs = LocalEngine.jobs.values,
+            policy = DuplicatePolicyStore.load(applicationContext)
+        )
+        if (!dupCheck.shouldProceed) {
+            showToast("لینک/فایل تکراری بود و رد شد")
+            return
+        }
+        if ((dupCheck.isDuplicateFile || dupCheck.isDuplicateUrl) && dupCheck.resolvedName != desiredName) {
+            payload.put("custom_name", dupCheck.resolvedName)
+        }
+
         val intent = Intent(this, DownloadService::class.java).apply {
             action = DownloadService.ACTION_START
             putExtra("payload", payload.toString())
@@ -816,6 +888,7 @@ class MainActivity : ComponentActivity() {
         LocalEngine.jobs.remove(jobId)
         LocalEngine.jobRequests.remove(jobId)
         hashResultsMap.remove(jobId)
+        DownloadTelemetryStore.clear(jobId)
         LocalEngine.getPartialDir(applicationContext, jobId).deleteRecursively()
         LocalEngine.saveState(applicationContext)
         LocalEngine.emitJobs()
@@ -991,6 +1064,10 @@ class MainActivity : ComponentActivity() {
         var showSniffer by remember { mutableStateOf(false) }
         var showStudio by remember { mutableStateOf(false) }
         var showTorrentPicker by remember { mutableStateOf(false) }
+        var showBulkGrabber by remember { mutableStateOf(false) }
+        var showSplitMerge by remember { mutableStateOf(false) }
+        var showMetadataEditor by remember { mutableStateOf(false) }
+        var isLocked by remember { mutableStateOf(PinLockStore.isEnabled(applicationContext)) }
 
         val incomingShared by sharedUrlState
         LaunchedEffect(incomingShared) {
@@ -1050,7 +1127,10 @@ class MainActivity : ComponentActivity() {
                             onGoSettings = { currentTab = 3 },
                             onOpenSniffer = { showSniffer = true },
                             onOpenStudio = { showStudio = true },
-                            onOpenTorrentPicker = { showTorrentPicker = true }
+                            onOpenTorrentPicker = { showTorrentPicker = true },
+                            onOpenBulkGrabber = { showBulkGrabber = true },
+                            onOpenSplitMerge = { showSplitMerge = true },
+                            onOpenMetadataEditor = { showMetadataEditor = true }
                         )
                         1 -> SearchTab(
                             onInspect = { u ->
@@ -1078,6 +1158,13 @@ class MainActivity : ComponentActivity() {
                     currentTab = currentTab,
                     activeCount = activeCount,
                     onSelect = { currentTab = it }
+                )
+            }
+
+            if (isLocked) {
+                PinLockOverlay(
+                    expectedPin = PinLockStore.getPin(applicationContext),
+                    onUnlocked = { isLocked = false }
                 )
             }
         }
@@ -1112,6 +1199,32 @@ class MainActivity : ComponentActivity() {
                     currentTab = 2
                 }
             )
+        }
+
+        if (showBulkGrabber) {
+            BulkGrabberDialog(
+                onDismiss = { showBulkGrabber = false },
+                onEnqueueUrls = { urls ->
+                    showBulkGrabber = false
+                    urls.forEach { u ->
+                        startDownload(
+                            JSONObject()
+                                .put("url", u)
+                                .put("mode", if (u.endsWith(".m3u8", true)) "video" else "direct")
+                                .put("use_aria2", useAria2)
+                        )
+                    }
+                    currentTab = 2
+                }
+            )
+        }
+
+        if (showSplitMerge) {
+            FileSplitMergeDialog(onDismiss = { showSplitMerge = false })
+        }
+
+        if (showMetadataEditor) {
+            MetadataEditorDialog(onDismiss = { showMetadataEditor = false })
         }
     }
 
@@ -1289,7 +1402,10 @@ class MainActivity : ComponentActivity() {
         onGoSettings: () -> Unit,
         onOpenSniffer: () -> Unit,
         onOpenStudio: () -> Unit,
-        onOpenTorrentPicker: () -> Unit
+        onOpenTorrentPicker: () -> Unit,
+        onOpenBulkGrabber: () -> Unit,
+        onOpenSplitMerge: () -> Unit,
+        onOpenMetadataEditor: () -> Unit
     ) {
         val s = AppLang.strings(appLangCode.value)
         Column(
@@ -1325,39 +1441,54 @@ class MainActivity : ComponentActivity() {
 
             if (mode == "batch") {
                 GlassCard {
-                    Text("دانلود دسته‌ای (هر لینک در یک خط)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("دانلود دسته‌ای و الگوساز (مثلاً ep[01-12].mp4)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = batchInput,
                         onValueChange = onBatchChange,
-                        placeholder = { Text("https://...\nhttps://...", color = TextMuted) },
+                        placeholder = { Text("https://dl.site.com/ep[01-12].mp4\nیا هر لینک در یک خط...", color = TextMuted, fontSize = 12.sp) },
                         modifier = Modifier.fillMaxWidth().height(110.dp),
                         shape = RoundedCornerShape(14.dp)
                     )
-                    Spacer(Modifier.height(10.dp))
-                    GlassButton(
-                        text = "افزودن همه به صف دانلود",
-                        icon = Icons.Rounded.RocketLaunch,
-                        color = AccentOk,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            val lines = batchInput.lines().map { it.trim() }.filter { it.startsWith("http") || it.startsWith("magnet:?") }
-                            if (lines.isEmpty()) {
-                                showToast("حداقل یک لینک معتبر وارد کن")
-                            } else {
-                                lines.forEach { u ->
-                                    startDownload(
-                                        JSONObject()
-                                            .put("url", u)
-                                            .put("mode", if (LocalEngine.isMagnetOrTorrent(u)) "torrent" else "video")
-                                            .put("quality", "720")
-                                            .put("use_aria2", useAria2)
-                                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassButton(
+                            text = "باز کردن الگو",
+                            icon = Icons.Rounded.AutoFixHigh,
+                            color = AccentPurple,
+                            modifier = Modifier.weight(0.85f),
+                            onClick = {
+                                val expanded = expandBatchPattern(batchInput)
+                                if (expanded.isNotEmpty()) {
+                                    onBatchChange(expanded.joinToString("\n"))
+                                    showToast("${expanded.size} لینک تولید شد")
                                 }
-                                onGoDownloads()
                             }
-                        }
-                    )
+                        )
+                        GlassButton(
+                            text = "افزودن همه به صف",
+                            icon = Icons.Rounded.RocketLaunch,
+                            color = AccentOk,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                val lines = expandBatchPattern(batchInput).filter { it.startsWith("http") || it.startsWith("magnet:?") }
+                                if (lines.isEmpty()) {
+                                    showToast("حداقل یک لینک معتبر وارد کن")
+                                } else {
+                                    lines.forEach { u ->
+                                        startDownload(
+                                            JSONObject()
+                                                .put("url", u)
+                                                .put("mode", if (LocalEngine.isMagnetOrTorrent(u)) "torrent" else "video")
+                                                .put("quality", "720")
+                                                .put("use_aria2", useAria2)
+                                        )
+                                    }
+                                    onGoDownloads()
+                                }
+                            }
+                        )
+                    }
                 }
             } else {
                 GlassCard {
@@ -1459,6 +1590,36 @@ class MainActivity : ComponentActivity() {
                         color = AccentOk,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = onOpenTorrentPicker
+                    )
+                }
+            }
+
+            // جعبه ابزار حرفه‌ای (فاز ۱۲)
+            GlassCard {
+                Text("جعبه ابزار حرفه‌ای (وب، فایل و متادیتا)", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = AccentCyan)
+                Spacer(Modifier.height(8.dp))
+                GlassButton(
+                    text = "استخراج لینک از صفحه وب و M3U",
+                    icon = Icons.Rounded.Link,
+                    color = AccentPurple,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenBulkGrabber
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassButton(
+                        text = "تقسیم / ادغام فایل",
+                        icon = Icons.Rounded.CallSplit,
+                        color = AccentWarn,
+                        modifier = Modifier.weight(1f),
+                        onClick = onOpenSplitMerge
+                    )
+                    GlassButton(
+                        text = "پاک‌ساز متادیتا",
+                        icon = Icons.Rounded.AutoFixNormal,
+                        color = AccentOk,
+                        modifier = Modifier.weight(1f),
+                        onClick = onOpenMetadataEditor
                     )
                 }
             }
@@ -1882,37 +2043,70 @@ class MainActivity : ComponentActivity() {
     private fun JobCard(j: JSONObject) {
         val jobId = j.optString("job_id")
         val status = j.optString("status")
-        val pct = (j.optDouble("percent", 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
+        val pctDouble = j.optDouble("percent", 0.0)
+        val pct = (pctDouble / 100.0).toFloat().coerceIn(0f, 1f)
         val statusColor = when (status) {
             "completed" -> AccentOk
             "paused" -> AccentWarn
             "error", "cancelled" -> AccentErr
             else -> AccentCyan
         }
+        var showTelemetry by remember(jobId) { mutableStateOf(status == "downloading") }
+
+        val dlBytes = j.optLong("downloaded_bytes", -1L).let {
+            if (it >= 0L) it else parseHumanBytes(j.optString("downloaded_text"))
+        }
+        val totalBytes = j.optLong("total_bytes", -1L).let {
+            if (it >= 0L) it else parseHumanBytes(j.optString("total_text"))
+        }
 
         GlassCard {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
                 Text(j.optString("title"), fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    j.optString("engine"),
-                    fontSize = 10.sp,
-                    color = statusColor,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(statusColor.copy(alpha = 0.16f))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (showTelemetry) "بستن نمودار" else "نمودار دقیق",
+                        fontSize = 10.sp,
+                        color = AccentCyan,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0x2238BDF8))
+                            .clickable { showTelemetry = !showTelemetry }
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                    Text(
+                        j.optString("engine"),
+                        fontSize = 10.sp,
+                        color = statusColor,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(statusColor.copy(alpha = 0.16f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
             }
             Spacer(Modifier.height(4.dp))
             Text(j.optString("stage_text"), fontSize = 11.sp, color = TextMuted)
             Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(
-                progress = { pct },
-                modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(50)),
-                color = statusColor,
-                trackColor = Color(0x22FFFFFF)
-            )
+
+            if (showTelemetry) {
+                ProDownloadTelemetryCard(
+                    jobId = jobId,
+                    downloadedBytes = dlBytes,
+                    totalBytes = totalBytes,
+                    percent = pctDouble.toFloat(),
+                    connections = netConfig.value.connections
+                )
+            } else {
+                LinearProgressIndicator(
+                    progress = { pct },
+                    modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(50)),
+                    color = statusColor,
+                    trackColor = Color(0x22FFFFFF)
+                )
+            }
+
             Spacer(Modifier.height(6.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("${j.optString("downloaded_text")} / ${j.optString("total_text")}", fontSize = 11.sp, color = TextMuted)
@@ -2002,6 +2196,7 @@ class MainActivity : ComponentActivity() {
         val s = AppLang.strings(appLangCode.value)
         val cfg = netConfig.value
         val sch = scheduleConfig.value
+        val sp = speedProfileConfig.value
 
         var hostText by remember(cfg.proxyHost) { mutableStateOf(cfg.proxyHost) }
         var portText by remember(cfg.proxyPort) { mutableStateOf(cfg.proxyPort.toString()) }
@@ -2014,6 +2209,13 @@ class MainActivity : ComponentActivity() {
 
         var startTimeText by remember(sch.startHour, sch.startMinute) { mutableStateOf(sch.formatStart()) }
         var stopTimeText by remember(sch.stopHour, sch.stopMinute) { mutableStateOf(sch.formatStop()) }
+
+        var nightStartText by remember(sp.nightStartHour) { mutableStateOf(sp.nightStartHour.toString()) }
+        var nightEndText by remember(sp.nightEndHour) { mutableStateOf(sp.nightEndHour.toString()) }
+        var dayLimitText by remember(sp.dayLimitKbps) { mutableStateOf(sp.dayLimitKbps.toString()) }
+        var nightLimitText by remember(sp.nightLimitKbps) { mutableStateOf(sp.nightLimitKbps.toString()) }
+
+        var pinInput by remember { mutableStateOf(PinLockStore.getPin(applicationContext)) }
 
         var freeBytes by remember { mutableLongStateOf(StorageUtils.getFreeSpaceBytes(applicationContext)) }
         var partialBytes by remember { mutableLongStateOf(StorageUtils.getPartialSizeBytes(applicationContext)) }
@@ -2059,6 +2261,121 @@ class MainActivity : ComponentActivity() {
                         appLangCode.value = "en"
                         AppLang.save(applicationContext, "en")
                     }
+                }
+            }
+
+            // سیاست فایل‌های تکراری
+            GlassCard {
+                Text("سیاست برخورد با لینک / فایل تکراری", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ModeChip("تغییر نام", duplicatePolicy.value == DuplicatePolicy.AUTO_RENAME, Modifier.weight(1f)) {
+                        duplicatePolicy.value = DuplicatePolicy.AUTO_RENAME
+                        DuplicatePolicyStore.save(applicationContext, DuplicatePolicy.AUTO_RENAME)
+                    }
+                    ModeChip("رد کردن", duplicatePolicy.value == DuplicatePolicy.SKIP, Modifier.weight(1f)) {
+                        duplicatePolicy.value = DuplicatePolicy.SKIP
+                        DuplicatePolicyStore.save(applicationContext, DuplicatePolicy.SKIP)
+                    }
+                    ModeChip("بازنویسی", duplicatePolicy.value == DuplicatePolicy.OVERWRITE, Modifier.weight(1f)) {
+                        duplicatePolicy.value = DuplicatePolicy.OVERWRITE
+                        DuplicatePolicyStore.save(applicationContext, DuplicatePolicy.OVERWRITE)
+                    }
+                }
+            }
+
+            // پروفایل سرعت روزانه / شبانه
+            GlassCard {
+                val activeNow = SpeedProfileStore.activeSpeedLimitKbps(applicationContext, cfg.speedLimitKbps)
+                Text("پروفایل سرعت روزانه / شبانه", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(
+                    "سقف فعال فعلی: ${if (activeNow == 0) "نامحدود" else "$activeNow KB/s"}",
+                    fontSize = 11.sp,
+                    color = AccentCyan
+                )
+                Spacer(Modifier.height(4.dp))
+                SwitchRow("فعال‌سازی پروفایل هوشمند سرعت", sp.enabled) { on ->
+                    val updated = sp.copy(enabled = on)
+                    speedProfileConfig.value = updated
+                    SpeedProfileStore.save(applicationContext, updated)
+                }
+                if (sp.enabled) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = nightStartText, onValueChange = { nightStartText = it.filter { c -> c.isDigit() } },
+                            label = { Text("شروع شب (ساعت)", fontSize = 11.sp) },
+                            modifier = Modifier.weight(1f), singleLine = true, shape = RoundedCornerShape(12.dp)
+                        )
+                        OutlinedTextField(
+                            value = nightEndText, onValueChange = { nightEndText = it.filter { c -> c.isDigit() } },
+                            label = { Text("پایان شب (ساعت)", fontSize = 11.sp) },
+                            modifier = Modifier.weight(1f), singleLine = true, shape = RoundedCornerShape(12.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = dayLimitText, onValueChange = { dayLimitText = it.filter { c -> c.isDigit() } },
+                            label = { Text("سقف روز (KB/s)", fontSize = 11.sp) },
+                            modifier = Modifier.weight(1f), singleLine = true, shape = RoundedCornerShape(12.dp)
+                        )
+                        OutlinedTextField(
+                            value = nightLimitText, onValueChange = { nightLimitText = it.filter { c -> c.isDigit() } },
+                            label = { Text("سقف شب (0=آزاد)", fontSize = 11.sp) },
+                            modifier = Modifier.weight(1f), singleLine = true, shape = RoundedCornerShape(12.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    GlassButton("ذخیره پروفایل سرعت", {
+                        val updated = sp.copy(
+                            nightStartHour = nightStartText.toIntOrNull()?.coerceIn(0, 23) ?: 1,
+                            nightEndHour = nightEndText.toIntOrNull()?.coerceIn(0, 23) ?: 7,
+                            dayLimitKbps = dayLimitText.toIntOrNull()?.coerceAtLeast(0) ?: 500,
+                            nightLimitKbps = nightLimitText.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                        )
+                        speedProfileConfig.value = updated
+                        SpeedProfileStore.save(applicationContext, updated)
+                        showToast("پروفایل سرعت ذخیره شد")
+                    }, color = AccentOk, modifier = Modifier.fillMaxWidth())
+                }
+            }
+
+            // قفل امنیتی برنامه (PIN 4 رقمی)
+            GlassCard {
+                Text("قفل امنیتی برنامه (PIN ۴ رقمی)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Spacer(Modifier.height(6.dp))
+                SwitchRow("فعال‌سازی رمز هنگام ورود", pinEnabledState.value) { on ->
+                    if (!on) {
+                        pinEnabledState.value = false
+                        PinLockStore.save(applicationContext, false, pinInput)
+                    } else if (pinInput.length == 4) {
+                        pinEnabledState.value = true
+                        PinLockStore.save(applicationContext, true, pinInput)
+                        showToast("قفل برنامه فعال شد")
+                    } else {
+                        showToast("ابتدا رمز ۴ رقمی را وارد و ذخیره کن")
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = { pinInput = it.filter { c -> c.isDigit() }.take(4) },
+                        label = { Text("رمز ۴ رقمی", fontSize = 11.sp) },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    GlassButton("ثبت رمز", {
+                        if (pinInput.length != 4) {
+                            showToast("رمز باید دقیقاً ۴ رقم باشد")
+                        } else {
+                            pinEnabledState.value = true
+                            PinLockStore.save(applicationContext, true, pinInput)
+                            showToast("رمز ۴ رقمی فعال شد")
+                        }
+                    }, color = AccentPurple)
                 }
             }
 
