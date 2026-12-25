@@ -247,7 +247,7 @@ class MainActivity : ComponentActivity() {
                 LocalEngine.initEngines(applicationContext)
                 runOnUiThread {
                     engineReady.value = true
-                    engineVersion.value = "yt-dlp ${LocalEngine.ytdlpVersion} • FFmpeg • aria2c"
+                    engineVersion.value = "v4.0 • yt-dlp ${LocalEngine.ytdlpVersion} • FFmpeg • aria2c"
                     engineError.value = ""
                 }
             } catch (e: Exception) {
@@ -302,7 +302,15 @@ class MainActivity : ComponentActivity() {
                     logsList.value = list
                 }
                 "download_saved" -> {
-                    showToast("ذخیره شد: ${obj.optString("name")}")
+                    val savedName = obj.optString("name")
+                    val savedCat = obj.optString("category", "other")
+                    val savedSize = obj.optLong("size_bytes", 0L)
+                    val savedJobId = obj.optString("job_id", "")
+                    val peak = if (savedJobId.isNotBlank()) {
+                        DownloadTelemetryStore.snapshot(savedJobId, savedSize, savedSize).peakSpeedBps
+                    } else 0L
+                    AnalyticsStore.recordCompleted(applicationContext, savedCat, savedSize, peak)
+                    showToast("ذخیره شد: $savedName")
                 }
             }
         } catch (_: Exception) {
@@ -428,9 +436,11 @@ class MainActivity : ComponentActivity() {
                 val hasCk = LocalEngine.getCookieFile(applicationContext).let { it.exists() && it.length() > 10 }
                 val strategies = if (isYt) {
                     buildList {
-                        if (hasCk) add("cookies")
                         add("android_vr")
-                        add("default")
+                        add("tv")
+                        add("tv_embedded")
+                        add("ios")
+                        if (hasCk) add("cookies")
                     }
                 } else {
                     buildList {
@@ -465,7 +475,10 @@ class MainActivity : ComponentActivity() {
                         req.addOption("-J")
                         req.addOption("--skip-download")
                         req.addOption("--no-warnings")
-                        req.addOption("--user-agent", cfg.userAgent)
+                        req.addOption("--force-ipv4")
+                        if (!isYt || st == "default" || st == "cookies") {
+                            req.addOption("--user-agent", cfg.userAgent)
+                        }
                         if (cfg.proxyUrl().isNotBlank()) req.addOption("--proxy", cfg.proxyUrl())
                         if (!cfg.verifySsl) req.addOption("--no-check-certificates")
                         req.addOption("--socket-timeout", "12")
@@ -478,8 +491,14 @@ class MainActivity : ComponentActivity() {
                             req.addOption("--no-playlist")
                         }
                         when (st) {
-                            "cookies" -> req.addOption("--cookies", LocalEngine.getCookieFile(applicationContext).absolutePath)
                             "android_vr" -> req.addOption("--extractor-args", "youtube:player_client=android_vr")
+                            "tv" -> req.addOption("--extractor-args", "youtube:player_client=tv")
+                            "tv_embedded" -> req.addOption("--extractor-args", "youtube:player_client=tv_embedded")
+                            "ios" -> req.addOption("--extractor-args", "youtube:player_client=ios")
+                            "cookies" -> {
+                                req.addOption("--cookies", LocalEngine.getCookieFile(applicationContext).absolutePath)
+                                req.addOption("--extractor-args", "youtube:player_client=tv,web")
+                            }
                         }
 
                         val resp = YoutubeDL.getInstance().execute(req, procId) { _, _, _ -> }
@@ -520,7 +539,7 @@ class MainActivity : ComponentActivity() {
                     val errObj = JSONObject()
                         .put("ok", false)
                         .put("needs_auth", needsAuth)
-                        .put("error", if (needsAuth) "نیاز به ورود مجدد و ذخیره کوکی یا بروزرسانی yt-dlp" else (attemptErrors.lastOrNull() ?: "خطا در بررسی لینک"))
+                        .put("error", if (needsAuth) "نیاز به بروزرسانی yt-dlp یا تغییر سرور فیلترشکن / ورود کوکی" else (attemptErrors.lastOrNull() ?: "خطا در بررسی لینک"))
                         .put("details", combinedErr.take(900))
                     LocalEngine.addLog(applicationContext, "error", "INSPECT", errObj.optString("error"))
                     runOnUiThread {
@@ -716,7 +735,7 @@ class MainActivity : ComponentActivity() {
                 req.addOption("-J")
                 req.addOption("--flat-playlist")
                 req.addOption("--no-warnings")
-                req.addOption("--user-agent", cfg.userAgent)
+                req.addOption("--force-ipv4")
                 if (cfg.proxyUrl().isNotBlank()) req.addOption("--proxy", cfg.proxyUrl())
                 if (!cfg.verifySsl) req.addOption("--no-check-certificates")
                 req.addOption("--socket-timeout", "12")
@@ -800,7 +819,7 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     isUpdating.value = false
                     updateOk.value = true
-                    engineVersion.value = "yt-dlp ${LocalEngine.ytdlpVersion} • FFmpeg • aria2c"
+                    engineVersion.value = "v4.0 • yt-dlp ${LocalEngine.ytdlpVersion} • FFmpeg • aria2c"
                     updateMessage.value = "موفق: ${status?.name ?: "DONE"} (${LocalEngine.ytdlpVersion})"
                 }
             } catch (e: Exception) {
@@ -831,7 +850,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startDownload(payload: JSONObject) {
-        // اعمال پروفایل سرعت روزانه / شبانه قبل از شروع دانلود
+        // نگهبان هوشمند Wi-Fi و باتری (v4.0)
+        val (canGo, guardReason) = SmartGuardStore.checkCanDownload(applicationContext)
+        if (!canGo) {
+            showToast(guardReason)
+            return
+        }
+
+        // اعمال پروفایل سرعت روزانه / شبانه
         val spCfg = SpeedProfileStore.load(applicationContext)
         if (spCfg.enabled) {
             val activeLimit = SpeedProfileStore.activeSpeedLimitKbps(applicationContext, netConfig.value.speedLimitKbps)
@@ -842,11 +868,25 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // بررسی خودکار فایل / لینک تکراری
+        // قوانین هوشمند پوشه‌بندی و گاوصندوق خصوصی (.nomedia)
         val url = payload.optString("url", "")
         val desiredName = payload.optString("custom_name").ifBlank {
             payload.optString("title").ifBlank { Uri.parse(url).lastPathSegment ?: "download.bin" }
         }
+        val (ruleFolder, rulePrivate) = AutoRuleOrganizer.resolveFolder(applicationContext, url, desiredName)
+        if (ruleFolder.isNotBlank() && !payload.has("target_folder")) {
+            payload.put("target_folder", ruleFolder)
+        }
+        if (rulePrivate || payload.optBoolean("private_vault", false)) {
+            payload.put("private_vault", true)
+            val vaultDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "AliDownloader/Vault"
+            )
+            AutoRuleOrganizer.ensureNomedia(vaultDir)
+        }
+
+        // بررسی خودکار فایل / لینک تکراری
         val dlDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "AliDownloader")
         val dupCheck = DuplicateGuard.check(
             url = url,
@@ -1067,6 +1107,8 @@ class MainActivity : ComponentActivity() {
         var showBulkGrabber by remember { mutableStateOf(false) }
         var showSplitMerge by remember { mutableStateOf(false) }
         var showMetadataEditor by remember { mutableStateOf(false) }
+        var showSocialPresets by remember { mutableStateOf(false) }
+        var showAdvancedDlg by remember { mutableStateOf(false) }
         var isLocked by remember { mutableStateOf(PinLockStore.isEnabled(applicationContext)) }
 
         val incomingShared by sharedUrlState
@@ -1130,7 +1172,9 @@ class MainActivity : ComponentActivity() {
                             onOpenTorrentPicker = { showTorrentPicker = true },
                             onOpenBulkGrabber = { showBulkGrabber = true },
                             onOpenSplitMerge = { showSplitMerge = true },
-                            onOpenMetadataEditor = { showMetadataEditor = true }
+                            onOpenMetadataEditor = { showMetadataEditor = true },
+                            onOpenSocialPresets = { showSocialPresets = true },
+                            onOpenAdvancedDlg = { showAdvancedDlg = true }
                         )
                         1 -> SearchTab(
                             onInspect = { u ->
@@ -1225,6 +1269,30 @@ class MainActivity : ComponentActivity() {
 
         if (showMetadataEditor) {
             MetadataEditorDialog(onDismiss = { showMetadataEditor = false })
+        }
+
+        if (showSocialPresets) {
+            SocialPresetsDialog(onDismiss = { showSocialPresets = false })
+        }
+
+        if (showAdvancedDlg) {
+            AdvancedDownloadDialog(
+                initialUrl = if (urlInput.startsWith("http")) urlInput else "",
+                onDismiss = { showAdvancedDlg = false },
+                onStart = { mainUrl, adv ->
+                    showAdvancedDlg = false
+                    val payload = JSONObject()
+                        .put("url", mainUrl)
+                        .put("mode", "direct")
+                        .put("use_aria2", true)
+                        .put("private_vault", adv.privateVault)
+                        .put("expected_hash", adv.expectedHash)
+                        .put("hash_algo", adv.hashAlgo)
+                        .put("v4_options", adv.toJson())
+                    startDownload(payload)
+                    currentTab = 2
+                }
+            )
         }
     }
 
@@ -1405,7 +1473,9 @@ class MainActivity : ComponentActivity() {
         onOpenTorrentPicker: () -> Unit,
         onOpenBulkGrabber: () -> Unit,
         onOpenSplitMerge: () -> Unit,
-        onOpenMetadataEditor: () -> Unit
+        onOpenMetadataEditor: () -> Unit,
+        onOpenSocialPresets: () -> Unit,
+        onOpenAdvancedDlg: () -> Unit
     ) {
         val s = AppLang.strings(appLangCode.value)
         Column(
@@ -1584,6 +1654,23 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassButton(
+                            text = "پریست تلگرام/ریلز",
+                            icon = Icons.Rounded.AutoAwesome,
+                            color = AccentPurple,
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenSocialPresets
+                        )
+                        GlassButton(
+                            text = "Mirror / هدر / Vault",
+                            icon = Icons.Rounded.Tune,
+                            color = AccentWarn,
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenAdvancedDlg
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
                     GlassButton(
                         text = "انتخاب فایل‌های تورنت (.torrent)",
                         icon = Icons.Rounded.FolderOpen,
@@ -1594,7 +1681,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // جعبه ابزار حرفه‌ای (فاز ۱۲)
             GlassCard {
                 Text("جعبه ابزار حرفه‌ای (وب، فایل و متادیتا)", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = AccentCyan)
                 Spacer(Modifier.height(8.dp))
@@ -1945,6 +2031,9 @@ class MainActivity : ComponentActivity() {
         }
 
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 4.dp)) {
+            V4AnalyticsCard()
+            Spacer(Modifier.height(8.dp))
+
             GlassCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2052,6 +2141,7 @@ class MainActivity : ComponentActivity() {
             else -> AccentCyan
         }
         var showTelemetry by remember(jobId) { mutableStateOf(status == "downloading") }
+        var showRefreshDlg by remember(jobId) { mutableStateOf(false) }
 
         val dlBytes = j.optLong("downloaded_bytes", -1L).let {
             if (it >= 0L) it else parseHumanBytes(j.optString("downloaded_text"))
@@ -2118,7 +2208,7 @@ class MainActivity : ComponentActivity() {
                 Text(err, fontSize = 11.sp, color = AccentErr)
             }
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 when (status) {
                     "downloading", "processing", "queued" -> {
                         GlassButton("توقف", { sendServiceAction(DownloadService.ACTION_PAUSE, jobId) }, color = AccentWarn, modifier = Modifier.weight(1f))
@@ -2126,8 +2216,8 @@ class MainActivity : ComponentActivity() {
                     }
                     "paused", "error" -> {
                         GlassButton("ادامه", { sendServiceAction(DownloadService.ACTION_RESUME, jobId) }, color = AccentOk, modifier = Modifier.weight(1f))
-                        GlassButton("لغو", { sendServiceAction(DownloadService.ACTION_CANCEL, jobId) }, color = AccentErr, modifier = Modifier.weight(0.8f))
-                        GlassButton("حذف", { removeJob(jobId) }, color = TextMuted, modifier = Modifier.weight(0.8f))
+                        GlassButton("تمدید لینک", { showRefreshDlg = true }, color = AccentCyan, modifier = Modifier.weight(1f))
+                        GlassButton("حذف", { removeJob(jobId) }, color = TextMuted, modifier = Modifier.weight(0.75f))
                     }
                     "completed" -> {
                         val uri = j.optString("saved_uri")
@@ -2142,6 +2232,20 @@ class MainActivity : ComponentActivity() {
                         GlassButton("حذف", { removeJob(jobId) }, color = TextMuted, modifier = Modifier.fillMaxWidth())
                     }
                 }
+            }
+
+            if (showRefreshDlg) {
+                RefreshExpiredLinkDialog(
+                    jobTitle = j.optString("title"),
+                    oldUrl = j.optString("url"),
+                    onDismiss = { showRefreshDlg = false },
+                    onConfirmNewUrl = { freshUrl ->
+                        showRefreshDlg = false
+                        j.put("url", freshUrl)
+                        LocalEngine.saveState(applicationContext)
+                        sendServiceAction(DownloadService.ACTION_RESUME, jobId)
+                    }
+                )
             }
 
             if (status == "completed") {
@@ -2682,7 +2786,7 @@ class MainActivity : ComponentActivity() {
                         appUpdateUrl.value = ""
                         scope.launch {
                             try {
-                                val currentVer = packageManager.getPackageInfo(packageName, 0).versionName ?: "3.2.0"
+                                val currentVer = packageManager.getPackageInfo(packageName, 0).versionName ?: "4.0.0"
                                 val info = ExportAndUpdateUtils.checkGithubUpdate(
                                     applicationContext,
                                     "nazoktabarali1-cloud/ali-downloader-local",
@@ -2745,6 +2849,9 @@ class MainActivity : ComponentActivity() {
                     }, color = AccentCyan, modifier = Modifier.weight(1f))
                 }
             }
+
+            // کارت‌های جدید v4.0: نگهبان هوشمند Wi-Fi/باتری و Cloud Sync
+            V4SettingsCards(jobsProvider = { jobsList.value })
 
             Spacer(Modifier.height(12.dp))
         }
