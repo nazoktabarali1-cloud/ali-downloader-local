@@ -11,8 +11,8 @@ android {
         applicationId = "com.ali.downloader.local"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
-        versionName = "3.2.0"
+        versionCode = 3
+        versionName = "4.0.0"
     }
 
     signingConfigs {
